@@ -1,4 +1,4 @@
-import { truncateText, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
+import { chunkCutMarker, truncateMarked, truncateText, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
 
 function safeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -89,8 +89,8 @@ function relationsForChunk(result, chunk) {
 export function buildContextString(label, result) {
   const lines = [];
 
-  // Put warnings and table data ahead of prose so a long server prompt cannot
-  // hide them. Bound each extension independently as well as the whole block.
+  // Put warnings and table data ahead of prose so a long recall cannot hide
+  // them. Bound each extension independently as well as the whole block.
   for (const [title, value] of [["WARNINGS", result?.warnings], ["TABLE DATA", result?.tabularData]]) {
     if (value == null || (Array.isArray(value) && !value.length)) continue;
     const rendered = JSON.stringify(value);
@@ -98,10 +98,6 @@ export function buildContextString(label, result) {
     lines.push(`=== ${label} ${title} ===`);
     lines.push(rendered.length > limit ? `${rendered.slice(0, limit)} [additional data omitted]` : rendered);
     lines.push("");
-  }
-  if (result?.llmPrompt) {
-    lines.push(`=== ${label} ===`, result.llmPrompt);
-    return lines.join("\n").trim();
   }
 
   const paths = Array.isArray(result.graphContext?.queryPathsDetailed)
@@ -130,7 +126,11 @@ export function buildContextString(label, result) {
       const chunk = result.chunks[index];
       lines.push(`Chunk ${index + 1}`);
       lines.push(`Source: ${chunk.sourceTitle || chunk.title || `${label} chunk`}`);
-      lines.push(truncateText(chunk.text, 700));
+      lines.push(
+        truncateMarked(chunk.text, INJECTED_CHUNK_CHARS, (_omitted, kept) =>
+          chunkCutMarker(chunk.textLength ?? chunk.text.length, kept.length, chunk.sourceId)
+        )
+      );
 
       const relations = relationsForChunk(result, chunk);
       if (relations.length) {
@@ -165,10 +165,21 @@ export function buildContextString(label, result) {
   return lines.join("\n").trim();
 }
 
+// Each injected chunk keeps at most this much of its text.
+const INJECTED_CHUNK_CHARS = 700;
+
+// The marker for a block cut at maxContextChars: what it left out, counting the chunks whose
+// header ("Chunk N", written by buildContextString) fell in the cut part.
+function blockCutMarker(omitted) {
+  const hidden = (omitted.match(/^Chunk \d+$/gm) || []).length;
+  const results = hidden ? `, ${hidden} more result${hidden === 1 ? "" : "s"} not shown` : "";
+  return `[truncated: ${omitted.length} more characters${results}; query HydraDB for the rest]`;
+}
+
 export function buildHydraContextBlock({ query, memory, knowledge, errors, maxContextChars }) {
   const sections = [];
 
-  if (memory?.chunks?.length || memory?.queryPaths?.length || memory?.graphContext?.queryPathsDetailed?.length || memory?.tabularData != null || memory?.warnings?.length || memory?.llmPrompt) {
+  if (memory?.chunks?.length || memory?.queryPaths?.length || memory?.graphContext?.queryPathsDetailed?.length || memory?.tabularData != null || memory?.warnings?.length) {
     const section = buildContextString("MEMORY", memory);
     if (section) {
       sections.push(section);
@@ -179,7 +190,7 @@ export function buildHydraContextBlock({ query, memory, knowledge, errors, maxCo
     knowledge?.chunks?.length ||
     knowledge?.queryPaths?.length ||
     knowledge?.graphContext?.queryPathsDetailed?.length ||
-    knowledge?.tabularData != null || knowledge?.warnings?.length || knowledge?.llmPrompt
+    knowledge?.tabularData != null || knowledge?.warnings?.length
   ) {
     const section = buildContextString("KNOWLEDGE", knowledge);
     if (section) {
@@ -208,11 +219,7 @@ export function buildHydraContextBlock({ query, memory, knowledge, errors, maxCo
     256,
     (maxContextChars || 7000) - lines.join("\n").length - footer.length - 2
   );
-  const body = sections.join("\n\n");
-  const omission = " [additional context omitted]";
-  lines.push(body.length > maxBodyChars
-    ? body.slice(0, Math.max(0, maxBodyChars - omission.length)) + omission
-    : body);
+  lines.push(truncateMarked(sections.join("\n\n"), maxBodyChars, blockCutMarker));
   lines.push(footer);
   return lines.join("\n");
 }

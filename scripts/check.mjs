@@ -13,10 +13,20 @@ import { syncWorkspace } from "./lib/workspace-sync.mjs";
 
 const root = process.cwd();
 
+// The checks run the plugin against fakes and temp dirs. A developer shell configured for
+// HydraDB must not reach them, or the plugin sends real requests with the developer's key.
+
+for (const name of Object.keys(process.env)) {
+  if (/^HYDRA(DB)?_/.test(name)) {
+    delete process.env[name];
+  }
+}
+
 const scriptFiles = [
   "scripts/plugin.mjs",
   "scripts/lib/config.mjs",
   "scripts/lib/context-format.mjs",
+  "scripts/lib/host.mjs",
   "scripts/lib/hydra-client.mjs",
   "scripts/lib/sanitize.mjs",
   "scripts/lib/state.mjs",
@@ -398,6 +408,7 @@ assert.equal(bareNodeOut, "BARE_NODE_OK", "vendored bundle failed to load on bar
 const conformanceResult = await runConformance();
 const httpResult = await runHttpTests();
 const goldenResult = await runGoldenTests(root);
+
 
 process.stdout.write(
   `Validated ${scriptFiles.length} core scripts, ${jsonFiles.length} JSON files, recall normalization, ` +
