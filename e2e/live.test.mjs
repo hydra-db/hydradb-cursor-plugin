@@ -447,7 +447,7 @@ function hostFlowScenario(id, subcommand, options, body) {
 }
 
 hostFlowScenario("capture.host_flow", "stop", { covers: HOST.adapter ? HOST.adapter.turn.map(adapterKey) : [] }, async () => {
-  for (const step of seed.runs.hostFlow) assert.ok(!step.error, `${step.hook} threw: ${step.error}`);
+  for (const step of seed.runs.hostFlow) assert.ok(!step.error && !step.code, `${step.hook} failed: ${step.error || `exit ${step.code}: ${step.stderr.slice(0, 200)}`}`);
   const session = seed.runs.hostFlowState?.sessions?.[HOST_FLOW_SESSION] || {};
   assert.ok(session.lastCaptureHash, `a turn through the hooks ${HOST.name} registers (${hostFlowRan()}) captured nothing`);
   const id = await poll("the host-flow turn to be listed", async () =>

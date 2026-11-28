@@ -36,7 +36,7 @@ const DRIVER = path.join(PLUGIN_ROOT, "e2e", "lib", "adapter-driver.mjs");
 export function runPluginProcess(args, { cwd, env, stdin = "", timeoutMs = 60000, entry = "runner", root }) {
   const started = Date.now();
   const runner = root ? path.join(root, "scripts", "run-plugin.sh") : RUNNER;
-  const [command, prefix] = { node: [process.execPath, [ENGINE]], driver: [process.execPath, [DRIVER]] }[entry] || ["bash", [runner]];
+  const [command, prefix] = { node: [process.execPath, [ENGINE]], driver: [process.execPath, [DRIVER]], shell: ["bash", ["-c"]] }[entry] || ["bash", [runner]];
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...prefix, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const out = [];
@@ -127,10 +127,13 @@ export async function createSandbox(label, settings = {}) {
       return runPluginProcess(args, { cwd: workspace, env: sandbox.env(env), stdin, timeoutMs, entry: HOST.commands });
     },
 
-    /** Run the engine through scripts/run-plugin.sh, the way the host's hooks do; `root` is another install of the plugin. */
-    runHook(args, { stdin = "", env = {}, timeoutMs, cwd = workspace, root } = {}) {
+    /**
+     * Run the engine through scripts/run-plugin.sh, the way the host's hooks do, or with entry
+     * `shell` a hook's own command line; `root` is another install of the plugin.
+     */
+    runHook(args, { stdin = "", env = {}, timeoutMs, cwd = workspace, root, entry = "runner" } = {}) {
       const rootEnv = root ? Object.fromEntries(HOST.env.root.map((name) => [name, root])) : {};
-      return runPluginProcess(args, { cwd, env: sandbox.env({ ...rootEnv, ...env }), stdin, timeoutMs, entry: "runner", root });
+      return runPluginProcess(args, { cwd, env: sandbox.env({ ...rootEnv, ...env }), stdin, timeoutMs, entry, root });
     },
 
     /** The plugin copied into its own install directory, for a host that runs hooks from there. */
@@ -356,10 +359,14 @@ export const TURN_EVENTS = Object.keys(TURN[HOST.payloads]);
 
 /**
  * Run a registered hook the way the host runs it: the stdin the host sends for its event, from
- * the working directory the host runs it in. `data` holds the turn: prompt, reply, filePath, content.
+ * the working directory the host runs it in. A host that names the plugin's install directory in
+ * a variable runs the hook's own command line, so a command that cannot reach the runner from
+ * that directory fails here as it does there. `data` holds the turn: prompt, reply, filePath, content.
  */
 export async function runHostHook(sandbox, hook, sessionId, data) {
-  const input = TURN[HOST.payloads][hook.event](sandbox, sessionId, data);
-  const root = HOST.hookCwd[hook.event] === "plugin" ? await sandbox.install() : undefined;
-  return { hook: hook.key, ...(await runHook(sandbox, hook.subcommand, input, { cwd: root || sandbox.workspace, root })) };
+  const stdin = JSON.stringify(TURN[HOST.payloads][hook.event](sandbox, sessionId, data));
+  const fromPlugin = HOST.hookCwd[hook.event] === "plugin";
+  const root = fromPlugin || HOST.env.root.length ? await sandbox.install() : undefined;
+  const [args, entry] = HOST.env.root.length ? [[hook.command], "shell"] : [[hook.subcommand], "runner"];
+  return { hook: hook.key, ...(await sandbox.runHook(args, { stdin, cwd: fromPlugin ? root : sandbox.workspace, root, entry })) };
 }
