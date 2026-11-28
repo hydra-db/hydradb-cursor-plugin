@@ -6,6 +6,8 @@
 // the engine takes the project from its working directory. The engine runs in the workspace root
 // the event names: the one holding the edited file when the workspace has several.
 //
+// afterFileEdit sends `file_path` at the top level; the engine reads `tool_input.file_path`.
+//
 // Stdin that is not a Cursor event goes to the engine unchanged.
 
 import { spawn } from "node:child_process";
@@ -58,5 +60,6 @@ if (!EVENTS.has(input?.hook_event_name)) {
   process.exitCode = await runEngine(subcommand, raw, { cwd: process.cwd() });
 } else {
   const cwd = projectRoot(input);
-  process.exitCode = await runEngine(subcommand, JSON.stringify({ ...input, cwd }), { cwd });
+  const edit = input.hook_event_name === "afterFileEdit" ? { tool_input: { file_path: input.file_path } } : {};
+  process.exitCode = await runEngine(subcommand, JSON.stringify({ ...input, cwd, ...edit }), { cwd });
 }

@@ -30,7 +30,7 @@ export const HOST = Object.freeze({
   // A JS shim the host loads instead of a hooks file, or null.
   adapter: null,
   // Live scenarios this host's own behaviour cannot pass, each with its finding id.
-  known: {"capture.host_flow":"F-forks-2","edit.host_flow":"F-forks-3"}
+  known: {"capture.host_flow":"F-forks-2"}
 });
 
 export const NOTE_TITLE = `${HOST.name} manual memory`;
