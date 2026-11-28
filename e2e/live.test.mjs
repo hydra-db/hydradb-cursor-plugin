@@ -11,7 +11,7 @@ import { createApi, throwawayDatabaseName } from "./lib/api.mjs";
 import { adapterKey, HOST, NOTE_TITLE, sessionTitle, TRANSCRIPT_HEADING } from "./lib/host.mjs";
 import { expectCorrect } from "./lib/known.mjs";
 import { createResults } from "./lib/results.mjs";
-import { createSandbox, hookContext, hookInput, parseStdoutJson, PLUGIN_ROOT, runAdapter, runAdapterTurn, runHook, runHostHook, writeTranscript } from "./lib/sandbox.mjs";
+import { createSandbox, hookContext, hookInput, parseStdoutJson, PLUGIN_ROOT, runAdapter, runAdapterTurn, runHook, runHostHook, TURN_EVENTS, writeTranscript } from "./lib/sandbox.mjs";
 import { coverageGaps, hookKeys, hookSpec, registeredHooks } from "./lib/surface.mjs";
 
 const LIVE = process.env.HYDRADB_E2E === "1";
@@ -189,10 +189,8 @@ async function seedEverything(database) {
   if (HOST.adapter) {
     runs.hostFlow = await runAdapterTurn(hostFlow, HOST_FLOW_SESSION, { prompt: TEXT.hostPrompt, reply: TEXT.hostReply, editPath: "docs/edited.md", content: TEXT.hostEdit });
   }
-  for (const subcommand of HOST.adapter ? [] : ["session-start", "session-sync-hook", "user-prompt-submit", "post-tool-use", "stop"]) {
-    const hook = registeredHooks().find((entry) => entry.subcommand === subcommand);
-    if (!hook) continue;
-    const filePath = subcommand === "post-tool-use" ? await hostFlow.writeFile("docs/edited.md", TEXT.hostEdit) : "";
+  for (const hook of HOST.adapter ? [] : TURN_EVENTS.flatMap((event) => registeredHooks().filter((entry) => entry.event === event))) {
+    const filePath = hook.subcommand === "post-tool-use" ? await hostFlow.writeFile("docs/edited.md", TEXT.hostEdit) : "";
     runs.hostFlow.push(await runHostHook(hostFlow, hook, HOST_FLOW_SESSION, { prompt: TEXT.hostPrompt, reply: TEXT.hostReply, filePath, content: TEXT.hostEdit }));
   }
   runs.hostFlowState = await hostFlow.state();

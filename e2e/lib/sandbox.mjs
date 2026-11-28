@@ -333,27 +333,33 @@ function cursorInput(sandbox, sessionId, hookEventName, fields) {
   };
 }
 
-const CURSOR_FIELDS = {
-  "session-start": (sessionId) => ({ session_id: sessionId, is_background_agent: false, composer_mode: "agent" }),
-  "session-sync-hook": (sessionId) => ({ session_id: sessionId, is_background_agent: false, composer_mode: "agent" }),
-  "user-prompt-submit": (_sessionId, data) => ({ prompt: data.prompt, attachments: [] }),
-  "post-tool-use": (_sessionId, data) => ({ file_path: data.filePath, edits: [{ old_string: "", new_string: data.content }] }),
-  stop: () => ({ status: "completed", loop_count: 0 })
+// The events each kind of host fires for one session of one turn, in the order it fires them,
+// and the stdin it sends for each. `data` holds the turn: prompt, reply, filePath, content.
+const TURN = {
+  claude: {
+    SessionStart: (sandbox, sessionId) => hookInput.sessionStart(sandbox, sessionId),
+    UserPromptSubmit: (sandbox, sessionId, data) => hookInput.userPromptSubmit(sandbox, sessionId, data.prompt),
+    PostToolUse: (sandbox, sessionId, data) => hookInput.postToolUse(sandbox, sessionId, "Write", { file_path: data.filePath, content: data.content }),
+    Stop: (sandbox, sessionId, data) => hookInput.stop(sandbox, sessionId, data.reply)
+  },
+  cursor: {
+    sessionStart: (sandbox, sessionId) => cursorInput(sandbox, sessionId, "sessionStart", { session_id: sessionId, is_background_agent: false, composer_mode: "agent" }),
+    beforeSubmitPrompt: (sandbox, sessionId, data) => cursorInput(sandbox, sessionId, "beforeSubmitPrompt", { prompt: data.prompt, attachments: [] }),
+    afterFileEdit: (sandbox, sessionId, data) => cursorInput(sandbox, sessionId, "afterFileEdit", { file_path: data.filePath, edits: [{ old_string: "", new_string: data.content }] }),
+    afterAgentResponse: (sandbox, sessionId, data) => cursorInput(sandbox, sessionId, "afterAgentResponse", { text: data.reply }),
+    stop: (sandbox, sessionId) => cursorInput(sandbox, sessionId, "stop", { status: "completed", loop_count: 0 })
+  }
 };
+
+/** The events this host fires for one turn, in order. */
+export const TURN_EVENTS = Object.keys(TURN[HOST.payloads]);
 
 /**
  * Run a registered hook the way the host runs it: the stdin the host sends for its event, from
  * the working directory the host runs it in. `data` holds the turn: prompt, reply, filePath, content.
  */
 export async function runHostHook(sandbox, hook, sessionId, data) {
-  const claude = {
-    "session-start": () => hookInput.sessionStart(sandbox, sessionId),
-    "session-sync-hook": () => hookInput.sessionStart(sandbox, sessionId),
-    "user-prompt-submit": () => hookInput.userPromptSubmit(sandbox, sessionId, data.prompt),
-    "post-tool-use": () => hookInput.postToolUse(sandbox, sessionId, "Write", { file_path: data.filePath, content: data.content }),
-    stop: () => hookInput.stop(sandbox, sessionId, data.reply)
-  };
-  const input = HOST.payloads === "cursor" ? cursorInput(sandbox, sessionId, hook.event, CURSOR_FIELDS[hook.subcommand](sessionId, data)) : claude[hook.subcommand]();
+  const input = TURN[HOST.payloads][hook.event](sandbox, sessionId, data);
   const root = HOST.hookCwd[hook.event] === "plugin" ? await sandbox.install() : undefined;
   return { hook: hook.key, ...(await runHook(sandbox, hook.subcommand, input, { cwd: root || sandbox.workspace, root })) };
 }
