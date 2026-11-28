@@ -6,13 +6,25 @@
 // the engine takes the project from its working directory. The engine runs in the workspace root
 // the event names: the one holding the edited file when the workspace has several.
 //
+// The session is `session_id` on sessionStart and `conversation_id` on every event.
+//
 // afterFileEdit sends `file_path` at the top level; the engine reads `tool_input.file_path`.
+//
+// A turn reaches the engine in three events. beforeSubmitPrompt records the prompt; its output
+// has no field for context, so it skips recall. The reply arrives only on afterAgentResponse,
+// after an assistant message completes, so the latest one waits here until stop, which captures
+// the turn when it completed.
 //
 // Stdin that is not a Cursor event goes to the engine unchanged.
 
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { redactSecrets } from "./lib/sanitize.mjs";
 
 const ENGINE = path.join(path.dirname(fileURLToPath(import.meta.url)), "plugin.mjs");
 const EVENTS = new Set(["sessionStart", "beforeSubmitPrompt", "afterFileEdit", "afterAgentResponse", "stop"]);
@@ -38,9 +50,38 @@ function projectRoot(input) {
   return holding.sort((a, b) => b.length - a.length)[0] || roots[0] || process.env.CURSOR_PROJECT_DIR || process.cwd();
 }
 
-function runEngine(subcommand, stdin, { cwd, env = {} }) {
+// One file per conversation, in a directory only this user can read.
+function replyFile(sessionId) {
+  const uid = process.getuid?.();
+  const dir = path.join(os.tmpdir(), `hydradb-cursor-${uid ?? "user"}`);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077)) {
+    throw new Error(`${dir} is not private to this user`);
+  }
+  return path.join(dir, `${crypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}.txt`);
+}
+
+function holdReply(sessionId, text) {
+  const file = replyFile(sessionId);
+  fs.writeFileSync(`${file}.${process.pid}`, redactSecrets(typeof text === "string" ? text : ""), { mode: 0o600 });
+  fs.renameSync(`${file}.${process.pid}`, file);
+}
+
+function takeReply(sessionId) {
+  const file = replyFile(sessionId);
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+function runEngine(subcommand, stdin, { cwd, env = {}, stdout = "inherit" }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [ENGINE, subcommand], { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "inherit", "inherit"] });
+    const child = spawn(process.execPath, [ENGINE, subcommand], { cwd, env: { ...process.env, ...env }, stdio: ["pipe", stdout, "inherit"] });
     for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
     child.on("error", (error) => {
       process.stderr.write(`HydraDB plugin error: ${error.message}\n`);
@@ -52,14 +93,41 @@ function runEngine(subcommand, stdin, { cwd, env = {} }) {
   });
 }
 
+async function handle(subcommand, input) {
+  const cwd = projectRoot(input);
+  const sessionId = input.session_id || input.conversation_id || "unknown";
+  const engineInput = { ...input, session_id: sessionId, cwd };
+  switch (input.hook_event_name) {
+    case "beforeSubmitPrompt": {
+      takeReply(sessionId);
+      const code = await runEngine(subcommand, JSON.stringify(engineInput), { cwd, env: { HYDRADB_AUTO_RECALL: "false" }, stdout: "ignore" });
+      process.stdout.write(`${JSON.stringify({ continue: true })}\n`);
+      return code;
+    }
+    case "afterAgentResponse":
+      holdReply(sessionId, input.text);
+      return 0;
+    case "afterFileEdit":
+      return runEngine(subcommand, JSON.stringify({ ...engineInput, tool_input: { file_path: input.file_path } }), { cwd });
+    case "stop": {
+      const reply = takeReply(sessionId);
+      const completed = !input.status || input.status === "completed";
+      return runEngine(subcommand, JSON.stringify({ ...engineInput, last_assistant_message: completed ? reply : "" }), { cwd });
+    }
+    default:
+      return runEngine(subcommand, JSON.stringify(engineInput), { cwd });
+  }
+}
+
 const subcommand = process.argv[2];
 const raw = await readStdin();
 const input = parse(raw);
 
-if (!EVENTS.has(input?.hook_event_name)) {
-  process.exitCode = await runEngine(subcommand, raw, { cwd: process.cwd() });
-} else {
-  const cwd = projectRoot(input);
-  const edit = input.hook_event_name === "afterFileEdit" ? { tool_input: { file_path: input.file_path } } : {};
-  process.exitCode = await runEngine(subcommand, JSON.stringify({ ...input, cwd, ...edit }), { cwd });
+try {
+  process.exitCode = EVENTS.has(input?.hook_event_name)
+    ? await handle(subcommand, input)
+    : await runEngine(subcommand, raw, { cwd: process.cwd() });
+} catch (error) {
+  process.stderr.write(`HydraDB plugin error: ${redactSecrets(error.message)}\n`);
+  process.exitCode = 1;
 }

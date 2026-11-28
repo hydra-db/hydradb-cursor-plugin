@@ -3,20 +3,30 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "./scripts/run-plugin.sh session-start"
+        "command": "bash \"${CURSOR_PLUGIN_ROOT}/scripts/run-plugin.sh\" session-start"
       },
       {
-        "command": "./scripts/run-plugin.sh session-sync-hook"
+        "command": "bash \"${CURSOR_PLUGIN_ROOT}/scripts/run-plugin.sh\" session-sync-hook"
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "bash \"${CURSOR_PLUGIN_ROOT}/scripts/run-plugin.sh\" user-prompt-submit"
       }
     ],
     "afterFileEdit": [
       {
-        "command": "./scripts/run-plugin.sh post-tool-use"
+        "command": "bash \"${CURSOR_PLUGIN_ROOT}/scripts/run-plugin.sh\" post-tool-use"
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "bash \"${CURSOR_PLUGIN_ROOT}/scripts/run-plugin.sh\" stop"
       }
     ],
     "stop": [
       {
-        "command": "./scripts/run-plugin.sh stop"
+        "command": "bash \"${CURSOR_PLUGIN_ROOT}/scripts/run-plugin.sh\" stop"
       }
     ]
   }
