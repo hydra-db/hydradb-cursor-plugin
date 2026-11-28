@@ -36,7 +36,7 @@ const DRIVER = path.join(PLUGIN_ROOT, "e2e", "lib", "adapter-driver.mjs");
 export function runPluginProcess(args, { cwd, env, stdin = "", timeoutMs = 60000, entry = "runner", root }) {
   const started = Date.now();
   const runner = root ? path.join(root, "scripts", "run-plugin.sh") : RUNNER;
-  const [command, prefix] = { node: [process.execPath, [ENGINE]], driver: [process.execPath, [DRIVER]] }[entry] || ["bash", [runner]];
+  const [command, prefix] = { node: [process.execPath, [ENGINE]], driver: [process.execPath, [DRIVER]], shell: ["bash", ["-c"]] }[entry] || ["bash", [runner]];
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...prefix, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const out = [];
@@ -127,10 +127,13 @@ export async function createSandbox(label, settings = {}) {
       return runPluginProcess(args, { cwd: workspace, env: sandbox.env(env), stdin, timeoutMs, entry: HOST.commands });
     },
 
-    /** Run the engine through scripts/run-plugin.sh, the way the host's hooks do; `root` is another install of the plugin. */
-    runHook(args, { stdin = "", env = {}, timeoutMs, cwd = workspace, root } = {}) {
+    /**
+     * Run the engine through scripts/run-plugin.sh, the way the host's hooks do, or with entry
+     * `shell` a hook's own command line; `root` is another install of the plugin.
+     */
+    runHook(args, { stdin = "", env = {}, timeoutMs, cwd = workspace, root, entry = "runner" } = {}) {
       const rootEnv = root ? Object.fromEntries(HOST.env.root.map((name) => [name, root])) : {};
-      return runPluginProcess(args, { cwd, env: sandbox.env({ ...rootEnv, ...env }), stdin, timeoutMs, entry: "runner", root });
+      return runPluginProcess(args, { cwd, env: sandbox.env({ ...rootEnv, ...env }), stdin, timeoutMs, entry, root });
     },
 
     /** The plugin copied into its own install directory, for a host that runs hooks from there. */
@@ -333,27 +336,37 @@ function cursorInput(sandbox, sessionId, hookEventName, fields) {
   };
 }
 
-const CURSOR_FIELDS = {
-  "session-start": (sessionId) => ({ session_id: sessionId, is_background_agent: false, composer_mode: "agent" }),
-  "session-sync-hook": (sessionId) => ({ session_id: sessionId, is_background_agent: false, composer_mode: "agent" }),
-  "user-prompt-submit": (_sessionId, data) => ({ prompt: data.prompt, attachments: [] }),
-  "post-tool-use": (_sessionId, data) => ({ file_path: data.filePath, edits: [{ old_string: "", new_string: data.content }] }),
-  stop: () => ({ status: "completed", loop_count: 0 })
+// The events each kind of host fires for one session of one turn, in the order it fires them,
+// and the stdin it sends for each. `data` holds the turn: prompt, reply, filePath, content.
+const TURN = {
+  claude: {
+    SessionStart: (sandbox, sessionId) => hookInput.sessionStart(sandbox, sessionId),
+    UserPromptSubmit: (sandbox, sessionId, data) => hookInput.userPromptSubmit(sandbox, sessionId, data.prompt),
+    PostToolUse: (sandbox, sessionId, data) => hookInput.postToolUse(sandbox, sessionId, "Write", { file_path: data.filePath, content: data.content }),
+    Stop: (sandbox, sessionId, data) => hookInput.stop(sandbox, sessionId, data.reply)
+  },
+  cursor: {
+    sessionStart: (sandbox, sessionId) => cursorInput(sandbox, sessionId, "sessionStart", { session_id: sessionId, is_background_agent: false, composer_mode: "agent" }),
+    beforeSubmitPrompt: (sandbox, sessionId, data) => cursorInput(sandbox, sessionId, "beforeSubmitPrompt", { prompt: data.prompt, attachments: [] }),
+    afterFileEdit: (sandbox, sessionId, data) => cursorInput(sandbox, sessionId, "afterFileEdit", { file_path: data.filePath, edits: [{ old_string: "", new_string: data.content }] }),
+    afterAgentResponse: (sandbox, sessionId, data) => cursorInput(sandbox, sessionId, "afterAgentResponse", { text: data.reply }),
+    stop: (sandbox, sessionId) => cursorInput(sandbox, sessionId, "stop", { status: "completed", loop_count: 0 })
+  }
 };
+
+/** The events this host fires for one turn, in order. */
+export const TURN_EVENTS = Object.keys(TURN[HOST.payloads]);
 
 /**
  * Run a registered hook the way the host runs it: the stdin the host sends for its event, from
- * the working directory the host runs it in. `data` holds the turn: prompt, reply, filePath, content.
+ * the working directory the host runs it in. A host that names the plugin's install directory in
+ * a variable runs the hook's own command line, so a command that cannot reach the runner from
+ * that directory fails here as it does there. `data` holds the turn: prompt, reply, filePath, content.
  */
 export async function runHostHook(sandbox, hook, sessionId, data) {
-  const claude = {
-    "session-start": () => hookInput.sessionStart(sandbox, sessionId),
-    "session-sync-hook": () => hookInput.sessionStart(sandbox, sessionId),
-    "user-prompt-submit": () => hookInput.userPromptSubmit(sandbox, sessionId, data.prompt),
-    "post-tool-use": () => hookInput.postToolUse(sandbox, sessionId, "Write", { file_path: data.filePath, content: data.content }),
-    stop: () => hookInput.stop(sandbox, sessionId, data.reply)
-  };
-  const input = HOST.payloads === "cursor" ? cursorInput(sandbox, sessionId, hook.event, CURSOR_FIELDS[hook.subcommand](sessionId, data)) : claude[hook.subcommand]();
-  const root = HOST.hookCwd[hook.event] === "plugin" ? await sandbox.install() : undefined;
-  return { hook: hook.key, ...(await runHook(sandbox, hook.subcommand, input, { cwd: root || sandbox.workspace, root })) };
+  const stdin = JSON.stringify(TURN[HOST.payloads][hook.event](sandbox, sessionId, data));
+  const fromPlugin = HOST.hookCwd[hook.event] === "plugin";
+  const root = fromPlugin || HOST.env.root.length ? await sandbox.install() : undefined;
+  const [args, entry] = HOST.env.root.length ? [[hook.command], "shell"] : [[hook.subcommand], "runner"];
+  return { hook: hook.key, ...(await sandbox.runHook(args, { stdin, cwd: fromPlugin ? root : sandbox.workspace, root, entry })) };
 }

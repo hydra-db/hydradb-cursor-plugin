@@ -30,7 +30,8 @@ const scriptFiles = [
   "scripts/lib/hydra-client.mjs",
   "scripts/lib/sanitize.mjs",
   "scripts/lib/state.mjs",
-  "scripts/lib/workspace-sync.mjs"
+  "scripts/lib/workspace-sync.mjs",
+  "scripts/cursor-hook.mjs"
 ];
 
 const jsonFiles = [
@@ -60,7 +61,7 @@ for (const relativePath of jsonFiles) {
 const hookConfig = JSON.parse(await fs.readFile(path.join(root, "hooks/hooks.json"), "utf8"));
 assert.equal(hookConfig.version, 1, "Cursor hooks.json needs a top-level version");
 // Cursor hooks are a flat list of { command } entries per event (no nested "hooks").
-for (const hookName of ["sessionStart", "afterFileEdit", "stop"]) {
+for (const hookName of ["sessionStart", "beforeSubmitPrompt", "afterFileEdit", "afterAgentResponse", "stop"]) {
   const entries = hookConfig.hooks?.[hookName] || [];
   assert.ok(entries.length > 0, `${hookName} should be configured`);
   const commands = entries.map((entry) => entry.command || "");

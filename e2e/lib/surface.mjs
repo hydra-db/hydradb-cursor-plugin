@@ -33,6 +33,7 @@ export function registeredHooks() {
           key: `hook:${event}:${subcommand}`,
           event,
           subcommand,
+          command: hook.command || "",
           matcher: entry.matcher || "",
           async: Boolean(hook.async),
           timeoutMs: (hook.timeout || 60) * 1000

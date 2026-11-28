@@ -3,9 +3,10 @@
 Persistent, cross-session memory for [Cursor](https://github.com/cursor/plugin-template),
 powered by [HydraDB](https://hydradb.com).
 
-It recalls relevant notes when you send a prompt, syncs your markdown docs into
-HydraDB, and saves conversations as durable memories - the same behavior as the
-HydraDB Claude Code plugin, on the same underlying engine (`scripts/plugin.mjs`).
+It syncs your markdown docs into HydraDB and saves conversations as durable
+memories, on the same underlying engine as the HydraDB Claude Code plugin
+(`scripts/plugin.mjs`). Cursor's prompt hook cannot add context, so the agent
+recalls notes through the `auto-recall` skill rather than on every prompt.
 
 ## Prerequisites
 
