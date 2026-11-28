@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   DEFAULT_WORKSPACE_MEMORY_INSTRUCTIONS
 } from "./hydra-client.mjs";
+import { HOST } from "./host.mjs";
 import { redactSecrets } from "./sanitize.mjs";
 
 const SKIPPED_DIRECTORIES = new Set([
@@ -242,7 +243,7 @@ function buildKnowledgeItem(file, projectRoot, workspaceName) {
     tenant_id: file.tenantId,
     sub_tenant_id: file.subTenantId,
     title: file.relPath,
-    source: "claude-code-plugin",
+    source: HOST.source,
     description: `Workspace context synced from ${workspaceName}`,
     url: `hydradb://workspace/${encodeURIComponent(workspaceName)}/${file.relPath}`,
     timestamp: new Date(file.stats.mtimeMs).toISOString(),

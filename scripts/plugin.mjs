@@ -7,6 +7,7 @@ import path from "node:path";
 import process from "node:process";
 
 import { formatStatus, loadConfig, PROJECT_CONFIG_FILES } from "./lib/config.mjs";
+import { HOST } from "./lib/host.mjs";
 import { buildHydraContextBlock } from "./lib/context-format.mjs";
 import {
   combineRecallErrors,
@@ -226,7 +227,7 @@ function resolveSessionId(args, state) {
 function renderSessionTranscript(sessionId, session, workspaceName) {
   const turns = Array.isArray(session.turns) ? session.turns : [];
   const header = [
-    `# Claude Code session`,
+    `# ${HOST.name} session`,
     ``,
     `session_id: ${sessionId}`,
     `workspace: ${workspaceName}`,
@@ -346,7 +347,7 @@ async function autoUpsertSession({ client, configResult, sessionId, session }) {
   const result = await client.addTextMemory(transcript, {
     infer: true,
     isMarkdown: true,
-    title: `Claude Code session ${sessionId}`,
+    title: `${HOST.name} session ${sessionId}`,
     userName: configResult.config.userName || undefined,
     customInstructions:
       configResult.config.memoryCustomInstructions || DEFAULT_MEMORY_CAPTURE_INSTRUCTIONS,
@@ -823,7 +824,7 @@ async function handleRemember(args) {
   const remembered = await runtime.client.addTextMemory(sanitizedText, {
     infer: true,
     isMarkdown: /[#*_`>-]/.test(sanitizedText),
-    title: "Claude Code manual memory",
+    title: `${HOST.name} manual memory`,
     userName: runtime.configResult.config.userName || undefined,
     customInstructions:
       runtime.configResult.config.memoryCustomInstructions ||
@@ -871,7 +872,7 @@ async function handleSaveSession(args) {
   const saved = await runtime.client.addTextMemory(transcript, {
     infer: true,
     isMarkdown: true,
-    title: `Claude Code session ${sessionId}`,
+    title: `${HOST.name} session ${sessionId}`,
     userName: runtime.configResult.config.userName || undefined,
     customInstructions:
       runtime.configResult.config.memoryCustomInstructions ||
