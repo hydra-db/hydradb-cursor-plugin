@@ -41,4 +41,5 @@ if [[ -z "$NODE_BIN" ]]; then
   exit 127
 fi
 
-exec "$NODE_BIN" "${PLUGIN_ROOT}/scripts/plugin.mjs" "$@"
+# Cursor's hook stdin goes to the engine through its adapter (scripts/cursor-hook.mjs).
+exec "$NODE_BIN" "${PLUGIN_ROOT}/scripts/cursor-hook.mjs" "$@"

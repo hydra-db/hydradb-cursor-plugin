@@ -13,14 +13,25 @@ import { syncWorkspace } from "./lib/workspace-sync.mjs";
 
 const root = process.cwd();
 
+// The checks run the plugin against fakes and temp dirs. A developer shell configured for
+// HydraDB must not reach them, or the plugin sends real requests with the developer's key.
+const nestedCheck = Boolean(process.env.HYDRADB_E2E_NESTED_CHECK);
+for (const name of Object.keys(process.env)) {
+  if (/^HYDRA(DB)?_/.test(name)) {
+    delete process.env[name];
+  }
+}
+
 const scriptFiles = [
   "scripts/plugin.mjs",
   "scripts/lib/config.mjs",
   "scripts/lib/context-format.mjs",
+  "scripts/lib/host.mjs",
   "scripts/lib/hydra-client.mjs",
   "scripts/lib/sanitize.mjs",
   "scripts/lib/state.mjs",
-  "scripts/lib/workspace-sync.mjs"
+  "scripts/lib/workspace-sync.mjs",
+  "scripts/cursor-hook.mjs"
 ];
 
 const jsonFiles = [
@@ -50,7 +61,7 @@ for (const relativePath of jsonFiles) {
 const hookConfig = JSON.parse(await fs.readFile(path.join(root, "hooks/hooks.json"), "utf8"));
 assert.equal(hookConfig.version, 1, "Cursor hooks.json needs a top-level version");
 // Cursor hooks are a flat list of { command } entries per event (no nested "hooks").
-for (const hookName of ["sessionStart", "afterFileEdit", "stop"]) {
+for (const hookName of ["sessionStart", "beforeSubmitPrompt", "afterFileEdit", "afterAgentResponse", "stop"]) {
   const entries = hookConfig.hooks?.[hookName] || [];
   assert.ok(entries.length > 0, `${hookName} should be configured`);
   const commands = entries.map((entry) => entry.command || "");
@@ -399,9 +410,18 @@ const conformanceResult = await runConformance();
 const httpResult = await runHttpTests();
 const goldenResult = await runGoldenTests(root);
 
+// ── Simulated e2e tier (e2e/README.md): every hook and command against a local API ─
+// The simulated tier itself runs this file to prove it stays offline, and sets
+// HYDRADB_E2E_NESTED_CHECK so that run does not start the tier again.
+if (!nestedCheck) {
+  execFileSync(process.execPath, ["--test", path.join(root, "e2e/simulated.test.mjs")], {
+    stdio: "inherit"
+  });
+}
+
 process.stdout.write(
   `Validated ${scriptFiles.length} core scripts, ${jsonFiles.length} JSON files, recall normalization, ` +
     `hook output, last-recall state, config defaults, the vendored SDK bundle (drift + bare-node load), ` +
     `${conformanceResult.ran} conformance vectors, ${httpResult.tests} HTTP-level wire tests, and ` +
-    `${goldenResult.golden} golden --json shapes.\n`
+    `${goldenResult.golden} golden --json shapes, and the simulated e2e tier.\n`
 );

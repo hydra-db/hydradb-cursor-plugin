@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { HOST } from "./host.mjs";
+
 export const PROJECT_CONFIG_FILES = [
   ".hydradb-plugin.json",
   ".hydradb-plugin.local.json"
@@ -104,18 +106,19 @@ function envOrUndefined(name) {
 // is honoured and its use is warned about exactly once per process.
 //
 // Per-client scoping (CONTRACT §1): a client reads the canonical name plus ONLY
-// the legacy prefix(es) it itself historically shipped. This plugin ships
-// `HYDRADB_*` and reads the `HYDRA_DB_*` spellings; it must NOT read another
-// client's prefix, so `HYDRA_OPENCLAW_*` is deliberately absent here.
+// the legacy prefix(es) it itself historically shipped: the shared `HYDRA_DB_*`
+// spellings and the prefix the contract assigns to its host (HOST.envPrefix). It
+// must NOT read another client's prefix.
+const hostEnv = (suffix) => (HOST.envPrefix ? [`${HOST.envPrefix}_${suffix}`] : []);
 const ENV_ALIASES = {
-  apiKey: { canonical: "HYDRADB_API_KEY", deprecated: ["HYDRA_DB_API_KEY"] },
+  apiKey: { canonical: "HYDRADB_API_KEY", deprecated: [...hostEnv("API_KEY"), "HYDRA_DB_API_KEY"] },
   tenantId: {
     canonical: "HYDRADB_DATABASE",
-    deprecated: ["HYDRADB_TENANT_ID", "HYDRA_DB_TENANT_ID"]
+    deprecated: ["HYDRADB_TENANT_ID", ...hostEnv("TENANT_ID"), "HYDRA_DB_TENANT_ID"]
   },
   subTenantId: {
     canonical: "HYDRADB_COLLECTION",
-    deprecated: ["HYDRADB_SUB_TENANT_ID", "HYDRA_DB_SUB_TENANT_ID"]
+    deprecated: ["HYDRADB_SUB_TENANT_ID", ...hostEnv("SUB_TENANT_ID"), "HYDRA_DB_SUB_TENANT_ID"]
   },
   apiBaseUrl: { canonical: "HYDRADB_BASE_URL", deprecated: ["HYDRA_DB_BASE_URL", "HYDRADB_API_URL"] }
 };
