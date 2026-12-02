@@ -62,9 +62,15 @@ function replyFile(sessionId) {
   return path.join(dir, `${crypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}.txt`);
 }
 
+// The reply is held redacted, so no secret is written to disk. Redaction can remove an ignore
+// marker (for example from `API_TOKEN=hydra-ignore-...`); a reply that had one is held as the
+// marker alone, so the stop hook still skips the turn.
 function holdReply(sessionId, text) {
   const file = replyFile(sessionId);
-  fs.writeFileSync(`${file}.${process.pid}`, redactSecrets(typeof text === "string" ? text : ""), { mode: 0o600 });
+  const raw = typeof text === "string" ? text : "";
+  const marker = process.env.HYDRADB_IGNORE_MARKER || "hydra-ignore";
+  const held = raw.includes(marker) ? marker : redactSecrets(raw);
+  fs.writeFileSync(`${file}.${process.pid}`, held, { mode: 0o600 });
   fs.renameSync(`${file}.${process.pid}`, file);
 }
 
