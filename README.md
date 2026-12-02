@@ -11,7 +11,7 @@ recalls notes through the `auto-recall` skill rather than on every prompt.
 ## Prerequisites
 
 - Node.js >= 18 and npm
-- A HydraDB account (API key + tenant ID) - [hydradb.com](https://hydradb.com)
+- A HydraDB account (API key + database) - [hydradb.com](https://hydradb.com)
 - Cursor
 
 ## Quick start
@@ -19,8 +19,11 @@ recalls notes through the `auto-recall` skill rather than on every prompt.
 ```bash
 make bootstrap
 export HYDRADB_API_KEY="your-api-key"
-export HYDRADB_DATABASE="your-tenant-id"
+export HYDRADB_DATABASE="your-database"
 ```
+
+`make bootstrap` also creates `config.json` in this folder. The plugin reads that file only when
+`HYDRADB_PLUGIN_CONFIG` names it: `export HYDRADB_PLUGIN_CONFIG="$PWD/config.json"`.
 
 Install via Cursor's plugin/marketplace flow pointing at this repo. Validate the
 layout against the [Cursor plugin template](https://github.com/cursor/plugin-template).

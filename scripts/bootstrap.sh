@@ -49,12 +49,16 @@ info "npm install complete"
 
 printf "\n%s\n" "── Configuration ──"
 
-if [ ! -f config.json ]; then
-  cp config.example.json config.json
-  info "Created config.json from config.example.json"
-  warn "Edit config.json and set your HYDRADB_API_KEY and HYDRADB_DATABASE."
+# The plugin reads a config file from the host's plugin data folder, from the open workspace,
+# or from the path in HYDRADB_PLUGIN_CONFIG. A file in this checkout is read only through
+# HYDRADB_PLUGIN_CONFIG, so bootstrap makes config.json here and prints that variable.
+CONFIG_PATH="$PROJECT_ROOT/config.json"
+if [ ! -f "$CONFIG_PATH" ]; then
+  cp config.example.json "$CONFIG_PATH"
+  chmod 600 "$CONFIG_PATH"
+  info "Created $CONFIG_PATH from config.example.json"
 else
-  info "config.json already exists - skipping"
+  info "$CONFIG_PATH already exists - skipping"
 fi
 
 # ── Syntax check ───────────────────────────────────────────────────────────────
@@ -71,16 +75,14 @@ fi
 
 printf "\n%s\n" "── Next steps ──"
 echo ""
-echo "  1. Set your HydraDB credentials:"
+echo "  1. Set your HydraDB credentials in the shell that starts your coding tool:"
 echo "       export HYDRADB_API_KEY=\"your-api-key\""
-echo "       export HYDRADB_DATABASE=\"your-tenant-id\""
+echo "       export HYDRADB_DATABASE=\"your-database\""
+echo "       export HYDRADB_COLLECTION=\"your-collection\"   # optional"
 echo ""
-echo "  2. Or edit config.json directly with your values."
+echo "  2. Or put your values in the config file and point the plugin at it:"
+echo "       export HYDRADB_PLUGIN_CONFIG=\"${CONFIG_PATH}\""
 echo ""
-echo "  3. Install the plugin in Claude Code:"
-echo "       /plugin marketplace add /absolute/path/to/hydradb-claude-code"
-echo "       /plugin install hydradb@hydradb"
-echo ""
-echo "  4. Reload Claude Code and run /hydradb:status to verify."
+echo "  3. Install the plugin in your coding tool: follow README.md."
 echo ""
 info "Bootstrap complete!"
