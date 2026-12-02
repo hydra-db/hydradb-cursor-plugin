@@ -30,6 +30,11 @@ layout against the [Cursor plugin template](https://github.com/cursor/plugin-tem
 Config keys, environment overrides, and capture/search/ingest modes are identical
 to the Claude Code plugin - see [docs/usage.md](docs/usage.md) and `config.example.json`.
 
+## HydraDB API
+
+The plugin calls the HydraDB v2 API. For the API reference, see
+[docs.hydradb.com/api-reference/v2](https://docs.hydradb.com/api-reference/v2).
+
 ## License
 
 [Apache 2.0](LICENSE) - Copyright (c) 2026 HydraDB
