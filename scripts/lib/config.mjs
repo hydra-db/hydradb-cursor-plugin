@@ -548,9 +548,9 @@ export async function loadConfig(cwd, dataDir) {
   }
 
   return {
-    // Empty sub-tenant is the API's documented org-wide default, so apiKey +
-    // tenantId is sufficient; requiring an explicit sub-tenant broke env-only
-    // configuration (e.g. hosts that run hooks with no project config file).
+    // An empty collection is the API's documented default, so the API key and the database are
+    // enough. Requiring an explicit collection left env-only setups (HYDRADB_API_KEY plus
+    // HYDRADB_DATABASE, as the docs say) "not configured".
     configured: Boolean(config.apiKey && config.tenantId),
     config,
     projectRoot,

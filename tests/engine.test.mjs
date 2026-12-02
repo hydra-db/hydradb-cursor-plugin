@@ -1,0 +1,329 @@
+// Regression tests for the shared engine: hook exit time with the API down, the host-side engine
+// runner, parallel state writes, secret redaction, env-only configuration, and the bootstrap
+// script. Every test runs offline against temp dirs and local fakes.
+//
+//   node --test tests/engine.test.mjs
+
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PLUGIN = path.join(ROOT, "scripts", "plugin.mjs");
+
+// A developer shell configured for HydraDB must not reach these tests.
+const CLEAN_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^HYDRA(DB)?_/.test(name)));
+
+const tempDir = (label) => fs.mkdtempSync(path.join(os.tmpdir(), `hydradb-engine-${label}-`));
+
+/** A localhost port with nothing listening on it. */
+async function closedPort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** Run the engine as a host hook does; resolve with its output and how long the process lived. */
+function runHook(subcommand, { env, cwd, stdin = "{}" }) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const child = spawn(process.execPath, [PLUGIN, subcommand], { cwd, env: { ...CLEAN_ENV, ...env } });
+    const out = [];
+    const err = [];
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code) =>
+      resolve({ code, ms: Date.now() - started, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") })
+    );
+    child.stdin.end(stdin);
+  });
+}
+
+// ---- API down: hooks exit when their work is done -----------------------------------------
+
+test("hooks exit soon after the API refuses the connection, not after the request timeout", async () => {
+  const port = await closedPort();
+  const dataDir = tempDir("down-data");
+  const workspace = tempDir("down-ws");
+  const env = {
+    HYDRADB_API_KEY: "test-key",
+    HYDRADB_DATABASE: "test-db",
+    HYDRADB_COLLECTION: "test-collection",
+    HYDRADB_BASE_URL: `http://127.0.0.1:${port}`,
+    CLAUDE_PLUGIN_DATA: dataDir
+  };
+  const prompt = await runHook("user-prompt-submit", {
+    env,
+    cwd: workspace,
+    stdin: JSON.stringify({ session_id: "down", prompt: "what database does the billing service use?" })
+  });
+  assert.equal(prompt.code, 0);
+  assert.match(prompt.stdout, /recall was unavailable/, "the hook still reports the failed recall");
+  assert.ok(prompt.ms < 5000, `user-prompt-submit took ${prompt.ms} ms with the API down`);
+
+  const stop = await runHook("stop", {
+    env,
+    cwd: workspace,
+    stdin: JSON.stringify({ session_id: "down", last_assistant_message: "The billing service uses Postgres 16." })
+  });
+  assert.equal(stop.code, 0);
+  assert.ok(stop.ms < 5000, `stop took ${stop.ms} ms with the API down`);
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8"));
+  assert.equal(state.sessions.down.turns.length, 1, "the turn stays on disk for the next stop to retry");
+});
+
+test("after one connection failure the other calls in the same process fail at once", async () => {
+  const { createHydraWrapper } = await import(pathToFileURL(path.join(ROOT, "scripts/lib/hydra/index.mjs")).href);
+  let calls = 0;
+  const refused = async () => {
+    calls += 1;
+    const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9"), { code: "ECONNREFUSED" });
+    throw new TypeError("fetch failed", { cause });
+  };
+  const wrapper = createHydraWrapper({ apiKey: "test-api-key-oss81", tenantId: "db", subTenantId: "", baseUrl: "http://127.0.0.1:9", fetch: refused });
+  await assert.rejects(wrapper.context.query({ query: "first" }), /ECONNREFUSED/);
+  await assert.rejects(wrapper.context.query({ query: "second" }), /ECONNREFUSED/);
+  await assert.rejects(wrapper.context.ingest({ memories: [{ text: "x" }] }), /ECONNREFUSED/);
+  assert.equal(calls, 1, "only the first call goes to the network");
+});
+
+// ---- the engine runner the JS-shim hosts use -----------------------------------------------
+
+const runnerModule = () => import(pathToFileURL(path.join(ROOT, "scripts/lib/engine-runner.mjs")).href);
+
+/** A stand-in for scripts/run-plugin.sh: logs its start and end, sleeps FAKE_SLEEP, echoes stdin. */
+function fakeRunner() {
+  const dir = tempDir("runner");
+  const script = path.join(dir, "run-plugin.sh");
+  fs.writeFileSync(
+    script,
+    [
+      "#!/usr/bin/env bash",
+      'input="$(cat)"',
+      'echo "start $1 $input" >> "$FAKE_LOG"',
+      'sleep "${FAKE_SLEEP:-0}"',
+      'echo "end $1 $input" >> "$FAKE_LOG"',
+      'printf \'{"hookSpecificOutput":{"additionalContext":"ctx for %s"}}\\n\' "$input"'
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  return { script, log: path.join(dir, "log.txt") };
+}
+
+const readLog = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : []);
+
+test("an awaited engine run does not block the host's event loop", async () => {
+  const { createEngineRunner } = await runnerModule();
+  const fake = fakeRunner();
+  const runner = createEngineRunner({ runner: fake.script, env: () => ({ ...CLEAN_ENV, FAKE_LOG: fake.log, FAKE_SLEEP: "1" }) });
+  let ticks = 0;
+  const timer = setInterval(() => (ticks += 1), 50);
+  const out = await runner.run("user-prompt-submit", "q1", { lane: "turn:a" });
+  clearInterval(timer);
+  assert.match(out, /ctx for q1/);
+  assert.ok(ticks >= 10, `the event loop ran ${ticks} times during a 1 s engine run`);
+});
+
+test("a background engine run returns at once and finishes on its own", async () => {
+  const { createEngineRunner, whenIdle } = await runnerModule();
+  const fake = fakeRunner();
+  const runner = createEngineRunner({ runner: fake.script, env: () => ({ ...CLEAN_ENV, FAKE_LOG: fake.log, FAKE_SLEEP: "1" }) });
+  const started = Date.now();
+  runner.start("stop", "turn-1", { lane: "turn:a" });
+  assert.ok(Date.now() - started < 100, "start() must not wait for the engine");
+  await whenIdle();
+  assert.deepEqual(readLog(fake.log), ["start stop turn-1", "end stop turn-1"]);
+});
+
+test("runs in one lane happen one at a time, in the order they were asked for", async () => {
+  const { createEngineRunner, whenIdle } = await runnerModule();
+  const fake = fakeRunner();
+  const runner = createEngineRunner({ runner: fake.script, env: () => ({ ...CLEAN_ENV, FAKE_LOG: fake.log, FAKE_SLEEP: "0.3" }) });
+  runner.start("stop", "turn-1", { lane: "turn:a" });
+  const recall = runner.run("user-prompt-submit", "turn-2", { lane: "turn:a" });
+  runner.start("stop", "turn-2", { lane: "turn:a" });
+  assert.match(await recall, /ctx for turn-2/);
+  await whenIdle();
+  assert.deepEqual(readLog(fake.log), [
+    "start stop turn-1",
+    "end stop turn-1",
+    "start user-prompt-submit turn-2",
+    "end user-prompt-submit turn-2",
+    "start stop turn-2",
+    "end stop turn-2"
+  ]);
+});
+
+test("an engine run that outlives its budget is stopped and yields no output", async () => {
+  const { createEngineRunner, whenIdle } = await runnerModule();
+  const fake = fakeRunner();
+  const runner = createEngineRunner({
+    runner: fake.script,
+    env: () => ({ ...CLEAN_ENV, FAKE_LOG: fake.log, FAKE_SLEEP: "5" }),
+    recallTimeoutMs: 300,
+    backgroundTimeoutMs: 300
+  });
+  const started = Date.now();
+  assert.equal(await runner.run("user-prompt-submit", "slow", { lane: "turn:b" }), "");
+  runner.start("stop", "slow", { lane: "turn:b" });
+  await whenIdle();
+  assert.ok(Date.now() - started < 3000, `the runs took ${Date.now() - started} ms`);
+  assert.ok(!readLog(fake.log).some((line) => line.startsWith("end")), "the stopped runs never finished");
+});
+
+// ---- parallel sessions -------------------------------------------------------------------
+
+test("parallel writers to state.json lose no session's turns", async () => {
+  const dataDir = tempDir("state");
+  // A large state makes each write slow enough for the writers to overlap.
+  const files = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`/w/doc-${i}.md`, { digest: "x".repeat(64), relPath: `doc-${i}.md` }]));
+  fs.writeFileSync(path.join(dataDir, "state.json"), JSON.stringify({ version: 1, files, sessions: {}, lastSessionId: "", lastRecall: null }));
+  const stateUrl = pathToFileURL(path.join(ROOT, "scripts/lib/state.mjs")).href;
+  const writer = `
+    const { readState, writeState } = await import(${JSON.stringify(stateUrl)});
+    const [dir, id, count] = process.argv.slice(1);
+    for (let i = 0; i < Number(count); i++) {
+      const state = await readState(dir);
+      const session = (state.sessions[id] ||= {});
+      session.turns = [...(session.turns || []), { user: id + "-" + i }];
+      session.turnsUpdatedAt = new Date().toISOString();
+      await writeState(dir, state);
+    }`;
+  const sessions = ["A", "B", "C", "D"];
+  const count = 20;
+  await Promise.all(
+    sessions.map(
+      (id) =>
+        new Promise((resolve, reject) =>
+          execFile(process.execPath, ["--input-type=module", "-e", writer, dataDir, id, String(count)], (error) => (error ? reject(error) : resolve()))
+        )
+    )
+  );
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8"));
+  const turns = Object.fromEntries(sessions.map((id) => [id, state.sessions[id]?.turns?.length ?? 0]));
+  assert.deepEqual(turns, Object.fromEntries(sessions.map((id) => [id, count])));
+  assert.equal(Object.keys(state.files).length, 3000);
+  assert.ok(!fs.existsSync(path.join(dataDir, "state.json.lock")), "the lock is released");
+});
+
+// ---- secret redaction --------------------------------------------------------------------
+
+// Built at run time so the source holds no complete credential.
+const join = (...parts) => parts.join("");
+const SECRETS = {
+  "AWS secret key after a keyword": ["aws_secret_access_key = ", "wJalrXUtnrFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"],
+  "AWS secret key after 'secret'": ["my AKIA key and secret ", join("Zq4vR8tY2uI6oP0aS3dF", "7gH1jK5lX9cV2bN6mQ8w")],
+  "AWS secret key in .env": ["AWS_SECRET_ACCESS_KEY=", join("Lm3nB5vC7xZ9aS1dF3gH", "5jK7lQ9wE1rT3yU5iO7p")],
+  "database URL password": ["postgres://admin:", "hunter2pass", "@db.internal:5432/prod"],
+  "MySQL URL password in .env": ["DATABASE_URL=mysql://root:", "toor-Pa55", "@10.0.0.5/app"],
+  "Slack bot token": ["slack ", join("xoxb-", "2817364509123-2817364509456-", "Qw7Er9Ty2Ui4Op6As8Df0Gh")],
+  "Slack user token": ["", join("xoxp-", "2817364509123-2817364509456-2817364509789-", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6")],
+  "Slack webhook": ["", join("https://hooks.slack.com/services/", "T0A1B2C3D/B4E5F6G7H/", "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2")],
+  "GitHub fine-grained token": ["", join("github_pat_", "11ABCDEFG0aBcDeFgHiJkL_", "mNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ012345678")],
+  "Stripe live key": ["", join("sk_live_", "51HcXkLmN0pQrStUvWxYz012345")],
+  "Stripe restricted key in .env": ["STRIPE_KEY=", join("rk_live_", "51HcXkLmN0pQrStUvWxYz9876")],
+  "Google API key": ["", join("AIza", "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY")],
+  "OpenAI project key": ["", join("sk-proj-", "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0fGh3iJk6lMn9oPq")],
+  "npm token": ["", join("npm_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")],
+  "token in .env": ["MY_SERVICE_TOKEN=", "8f3b2c1d9e7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c"],
+  "password in JSON": ['{"db_password": "', "Corr3ct-Horse-Battery", '"}'],
+  "basic auth header": ["Authorization: Basic ", "YWRtaW46aHVudGVyMnBhc3N3b3Jk"],
+  "high-entropy value with no name": ["the value is ", join("Q2xhdWRlQ29kZQ", "x7Pz9Rk2Lm5Nv8Tb3Yw6")],
+  // Already covered before; kept so a change does not lose them.
+  "AWS access key": ["", join("AKIA", "IOSFODNN7EXAMPLE")],
+  "GitHub classic token": ["", join("ghp_", "R7xK2mQ9vL4nT8wB3cF6hJ1pS5dG0aZ2yE4u")],
+  "JWT bearer": ["Authorization: Bearer ", join("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.", "eyJzdWIiOiIxMjM0NTY3ODkwIn0.", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")],
+  "private key": [join("-----BEGIN ", "RSA PRIVATE KEY-----\n"), "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgHcTz6sE2I2yPB", join("\n-----END ", "RSA PRIVATE KEY-----")]
+};
+
+test("redaction removes every common secret shape before text leaves the machine", async () => {
+  const { redactSecrets } = await import(pathToFileURL(path.join(ROOT, "scripts/lib/sanitize.mjs")).href);
+  const leaks = [];
+  for (const [name, [before, secret, after = ""]] of Object.entries(SECRETS)) {
+    const redacted = redactSecrets(`${before}${secret}${after}`);
+    if (redacted.includes(secret)) leaks.push(`${name}: ${redacted}`);
+    else assert.match(redacted, /\[REDACTED:[a-z-]+\]/, name);
+  }
+  assert.deepEqual(leaks, []);
+});
+
+test("redaction keeps ordinary coding text", async () => {
+  const { redactSecrets } = await import(pathToFileURL(path.join(ROOT, "scripts/lib/sanitize.mjs")).href);
+  const ordinary = [
+    "commit 9f2c4e1a7b3d5f6e8a0c2b4d6f8e0a1c3b5d7f9e fixed the build",
+    "request id 3f2504e0-4f89-11d3-9a0c-0305e82c3301 failed",
+    "see src/components/settings/AccountSettingsPanel.tsx line 42",
+    "the password policy requires 12 characters and one digit",
+    "clone https://github.com/hydra-db/hydradb-claude-code.git and run make check",
+    "connect with postgres://localhost:5432/app_development",
+    "const tokenizer = createTokenizer(); const author = 'Jonathan Smith';",
+    "set HYDRADB_API_KEY in your shell, then run /hydradb:status",
+    "useCallbackWithDependencyTrackingAndMemoizationSupport is a long name",
+    "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= is the integrity value"
+  ];
+  for (const text of ordinary) {
+    assert.equal(redactSecrets(text), text);
+  }
+});
+
+// ---- configuration from the environment only -----------------------------------------------
+
+test("HYDRADB_API_KEY and HYDRADB_DATABASE alone configure the plugin", async () => {
+  const workspace = tempDir("env-ws");
+  const result = await runHook("session-start", {
+    cwd: workspace,
+    env: { HYDRADB_API_KEY: "test-key", HYDRADB_DATABASE: "test-db", CLAUDE_PLUGIN_DATA: tempDir("env-data") }
+  });
+  const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(context, /not configured/);
+  assert.match(context, /HydraDB is active/);
+});
+
+test("the not-configured message names HYDRADB_DATABASE, not the deprecated name", async () => {
+  const result = await runHook("session-start", { cwd: tempDir("unset-ws"), env: { CLAUDE_PLUGIN_DATA: tempDir("unset-data") } });
+  const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+  assert.match(context, /not configured/);
+  assert.match(context, /HYDRADB_DATABASE/);
+  assert.doesNotMatch(context, /HYDRADB_TENANT_ID/);
+});
+
+// ---- bootstrap ---------------------------------------------------------------------------
+
+test("bootstrap points at a config file the plugin reads, and leaves the home folder alone", () => {
+  const checkout = tempDir("bootstrap");
+  fs.cpSync(ROOT, checkout, { recursive: true, filter: (source) => !/[/\\](node_modules|\.git)$/.test(source) });
+  // npm install and npm run check are not part of what is tested here.
+  const bin = tempDir("bootstrap-bin");
+  fs.writeFileSync(path.join(bin, "npm"), "#!/usr/bin/env bash\n[ \"$1\" = -v ] && echo 10.0.0\nexit 0\n", { mode: 0o755 });
+  const home = tempDir("bootstrap-home");
+  const env = { ...CLEAN_ENV, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  delete env.CLAUDE_PLUGIN_DATA;
+  delete env.CLAUDE_PLUGIN_ROOT;
+  const output = execFileSync("bash", [path.join(checkout, "scripts", "bootstrap.sh")], { cwd: checkout, env, encoding: "utf8" });
+
+  const named = /export HYDRADB_PLUGIN_CONFIG="([^"]+)"/.exec(output);
+  assert.ok(named, `bootstrap must print the HYDRADB_PLUGIN_CONFIG line:\n${output}`);
+  const configPath = named[1];
+  assert.ok(path.isAbsolute(configPath) && fs.existsSync(configPath), `${configPath} must exist`);
+  assert.deepEqual(fs.readdirSync(home), [], "bootstrap must not write into the home folder");
+
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  fs.writeFileSync(configPath, JSON.stringify({ ...config, apiKey: "test-key", tenantId: "test-db" }));
+  const status = JSON.parse(
+    execFileSync(process.execPath, [path.join(checkout, "scripts", "plugin.mjs"), "doctor", "--json"], {
+      cwd: tempDir("bootstrap-ws"),
+      env: { ...CLEAN_ENV, HOME: home, HYDRADB_PLUGIN_CONFIG: configPath },
+      encoding: "utf8"
+    })
+  );
+  assert.equal(status.configured, true, JSON.stringify(status.errors));
+  assert.ok(status.configSources.includes(configPath));
+});
