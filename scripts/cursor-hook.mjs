@@ -17,7 +17,7 @@
 //
 // Stdin that is not a Cursor event goes to the engine unchanged.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -62,9 +62,29 @@ function replyFile(sessionId) {
   return path.join(dir, `${crypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}.txt`);
 }
 
-function holdReply(sessionId, text) {
+// The ignore marker the engine uses for this workspace (environment, config files, default),
+// read from the engine itself so a marker set in a config file counts too.
+function ignoreMarker(cwd) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [ENGINE, "doctor", "--json"], { cwd, env: process.env, timeout: 10000 }, (error, stdout) => {
+      try {
+        resolve(error ? "" : JSON.parse(stdout).resolvedConfig?.ignoreMarker || "");
+      } catch {
+        resolve("");
+      }
+    });
+  });
+}
+
+// The reply is held redacted, so no secret is written to disk. Redaction can remove an ignore
+// marker (for example from `API_TOKEN=hydra-ignore-...`); a reply that had one is held as the
+// marker alone, so the stop hook still skips the turn.
+async function holdReply(sessionId, text, cwd) {
   const file = replyFile(sessionId);
-  fs.writeFileSync(`${file}.${process.pid}`, redactSecrets(typeof text === "string" ? text : ""), { mode: 0o600 });
+  const raw = typeof text === "string" ? text : "";
+  const marker = await ignoreMarker(cwd);
+  const held = marker && raw.includes(marker) ? marker : redactSecrets(raw);
+  fs.writeFileSync(`${file}.${process.pid}`, held, { mode: 0o600 });
   fs.renameSync(`${file}.${process.pid}`, file);
 }
 
@@ -105,7 +125,7 @@ async function handle(subcommand, input) {
       return code;
     }
     case "afterAgentResponse":
-      holdReply(sessionId, input.text);
+      await holdReply(sessionId, input.text, cwd);
       return 0;
     case "afterFileEdit":
       return runEngine(subcommand, JSON.stringify({ ...engineInput, tool_input: { file_path: input.file_path } }), { cwd });

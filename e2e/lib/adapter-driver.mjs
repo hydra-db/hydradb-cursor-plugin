@@ -91,6 +91,10 @@ const KINDS = {
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const plan = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+// The shims run capture and sync in the background (scripts/lib/engine-runner.mjs); wait for
+// those runs after each step, as a host would before it reads what they wrote.
+const runnerFile = path.join(plan.root, "scripts", "lib", "engine-runner.mjs");
+const engineRunner = fs.existsSync(runnerFile) ? await import(pathToFileURL(runnerFile).href) : null;
 const spawnLog = process.env.E2E_SPAWN_LOG;
 const spawned = () => (fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : []);
 
@@ -110,6 +114,7 @@ for (const step of plan.steps) {
   } catch (error) {
     entry.error = String(error?.message || error);
   }
+  await engineRunner?.whenIdle();
   entry.spawned = spawned().slice(before);
   steps.push(entry);
 }

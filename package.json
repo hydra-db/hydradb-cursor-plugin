@@ -27,6 +27,8 @@
     "hooks",
     "scripts",
     "tests/openapi-query.test.mjs",
+    "tests/engine.test.mjs",
+    "tests/cursor-hook.test.mjs",
     "assets",
     "config.example.json",
     ".hydradb-plugin.json.example",
@@ -40,7 +42,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs",
+    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test tests/engine.test.mjs && node --test tests/cursor-hook.test.mjs",
     "test:e2e": "node --test e2e/live.test.mjs",
     "e2e:record": "node e2e/record.mjs",
     "build:vendor": "node scripts/build-vendor.mjs",
