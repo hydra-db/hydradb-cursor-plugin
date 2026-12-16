@@ -42,7 +42,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test tests/engine.test.mjs && node --test tests/cursor-hook.test.mjs",
+    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test tests/engine.test.mjs && node --test tests/cursor-hook.test.mjs && node --test tests/ingest-partial.test.mjs",
     "test:e2e": "node --test e2e/live.test.mjs",
     "e2e:record": "node e2e/record.mjs",
     "build:vendor": "node scripts/build-vendor.mjs",
