@@ -8,23 +8,20 @@ export const PROJECT_CONFIG_FILES = [
   ".hydradb-plugin.local.json"
 ];
 
-// The no-sign-up hosted database is not live yet. When it ships, set this to its command (one
-// line) and it is printed as the first hosted step.
-export const HOSTED_INSTANT_SETUP = null;
-
 // The setup choice shown when no API key is set: hosted first, then local. Plain lines with exact
 // commands, so an agent can finish setup without the docs. The HydraDB CLI and MCP server print
-// the same two options.
-export function noApiKeyMessage(instantSetup = HOSTED_INSTANT_SETUP) {
+// the same two options. The setup tool writes the key and database to .env.local (.env in Python
+// projects), which this plugin does not read, so the text says where to put them instead.
+export function noApiKeyMessage() {
   return [
     "No API key configured. Choose one option:",
     "1. Hosted HydraDB (recommended):",
-    ...(instantSetup ? [`   Start now, no sign-up: ${instantSetup}`] : []),
-    "   Get an API key: https://dashboard.hydradb.com/keys",
-    `   Then set HYDRADB_API_KEY and HYDRADB_DATABASE and restart the agent, or add ${PROJECT_CONFIG_FILES[0]} to the workspace.`,
+    `   No account: npx -y @hydradb/setup@latest init -y --agent ${HOST.setupAgent} --claimable`,
+    "   With an account: get an API key at https://dashboard.hydradb.com/keys",
+    "   Then give this plugin the key and database: it does not read .env.local or .env, where setup writes them.",
+    `   Put them in ${PROJECT_CONFIG_FILES[1]} (keep it out of git) as {"apiKey": "<HYDRADB_API_KEY>", "tenantId": "<HYDRADB_DATABASE>"}, or set HYDRADB_API_KEY and HYDRADB_DATABASE and restart ${HOST.name}.`,
     "2. Local dev mode (free, no account):",
-    '   pip install "selfgraph[mcp]" && selfgraph install',
-    "   A later release adds a command to move local data to hosted."
+    '   pip install "selfgraph[mcp]" && selfgraph install'
   ].join("\n");
 }
 
