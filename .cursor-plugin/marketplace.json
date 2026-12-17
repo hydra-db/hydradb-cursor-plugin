@@ -16,7 +16,7 @@
         "url": "https://hydradb.com"
       },
       "homepage": "https://docs.hydradb.com/",
-      "repository": "https://github.com/hydra-db/hydradb-cursor",
+      "repository": "https://github.com/hydra-db/hydradb-cursor-plugin",
       "license": "Apache-2.0",
       "keywords": [
         "hydradb",
