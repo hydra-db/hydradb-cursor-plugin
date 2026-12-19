@@ -906,7 +906,11 @@ test("HYDRADB_API_KEY and HYDRADB_DATABASE alone configure the plugin", async ()
 });
 
 test("the not-configured message names HYDRADB_DATABASE, not the deprecated name", async () => {
-  const result = await runHook("session-start", { cwd: tempDir("unset-ws"), env: { CLAUDE_PLUGIN_DATA: tempDir("unset-data") } });
+  // A key without a database: the no-key path prints the setup choice instead (tested below).
+  const result = await runHook("session-start", {
+    cwd: tempDir("unset-ws"),
+    env: { CLAUDE_PLUGIN_DATA: tempDir("unset-data"), HYDRADB_API_KEY: "test-key" }
+  });
   const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
   assert.match(context, /not configured/);
   assert.match(context, /HYDRADB_DATABASE/);
@@ -918,12 +922,11 @@ test("the not-configured message names HYDRADB_DATABASE, not the deprecated name
 const NO_KEY_CHOICE = [
   "No API key configured. Choose one option:",
   "1. Hosted HydraDB (recommended):",
-  "No account: npx -y @hydradb/setup@latest init -y --agent cursor --claimable",
-  "With an account: get an API key at https://dashboard.hydradb.com/keys",
-  "Then give this plugin the key and database: it does not read .env.local or .env, where setup writes them.",
-  'Put them in .hydradb-plugin.local.json (keep it out of git) as {"apiKey": "<HYDRADB_API_KEY>", "tenantId": "<HYDRADB_DATABASE>"}, or set HYDRADB_API_KEY and HYDRADB_DATABASE and restart Cursor.',
+  "No account: npx -y @hydradb/setup@latest init -y --agent cursor --claimable --plugin",
+  "The database is free for 30 days. Claim it to keep it.",
+  "With an account: npx -y @hydradb/setup@latest init --agent cursor --account --plugin",
   "2. Local dev mode (free, no account):",
-  'pip install "selfgraph[mcp]" && selfgraph install'
+  'pip install "selfgraph[mcp,kuzu]" && selfgraph install'
 ];
 
 function assertNoKeyChoice(text) {
