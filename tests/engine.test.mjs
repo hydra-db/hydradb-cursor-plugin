@@ -972,7 +972,7 @@ test("with an API key but no database, the short not-configured message stays", 
   assert.equal(JSON.parse(doctorJson.stdout).nextSteps, undefined);
 });
 
-test("the config file the no-key choice names, filled in as it says, configures the plugin", async () => {
+test("the key file that setup --plugin writes ({apiKey, tenantId}) configures the plugin", async () => {
   const cwd = tempDir("nokey-local-ws");
   fs.writeFileSync(
     path.join(cwd, ".hydradb-plugin.local.json"),
