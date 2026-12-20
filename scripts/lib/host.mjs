@@ -8,5 +8,8 @@ export const HOST = Object.freeze({
   source: "cursor-plugin",
   // The legacy environment prefix this host's users set (CONTRACT §1), read after HYDRADB_*.
   // Empty when the host has none.
-  envPrefix: ""
+  envPrefix: "",
+  // The `--agent` id for `npx @hydradb/setup init`, printed in the no-API-key setup choice.
+  // "generic" where the setup tool has no id for this host.
+  setupAgent: "cursor"
 });

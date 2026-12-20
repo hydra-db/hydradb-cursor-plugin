@@ -31,10 +31,10 @@ async function closedPort() {
 }
 
 /** Run the engine as a host hook does; resolve with its output and how long the process lived. */
-function runHook(subcommand, { env, cwd, stdin = "{}" }) {
+function runHook(subcommand, { env, cwd, stdin = "{}", args = [] }) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const child = spawn(process.execPath, [PLUGIN, subcommand], { cwd, env: { ...CLEAN_ENV, ...env } });
+    const child = spawn(process.execPath, [PLUGIN, subcommand, ...args], { cwd, env: { ...CLEAN_ENV, ...env } });
     const out = [];
     const err = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
@@ -906,11 +906,82 @@ test("HYDRADB_API_KEY and HYDRADB_DATABASE alone configure the plugin", async ()
 });
 
 test("the not-configured message names HYDRADB_DATABASE, not the deprecated name", async () => {
-  const result = await runHook("session-start", { cwd: tempDir("unset-ws"), env: { CLAUDE_PLUGIN_DATA: tempDir("unset-data") } });
+  // A key without a database: the no-key path prints the setup choice instead (tested below).
+  const result = await runHook("session-start", {
+    cwd: tempDir("unset-ws"),
+    env: { CLAUDE_PLUGIN_DATA: tempDir("unset-data"), HYDRADB_API_KEY: "test-key" }
+  });
   const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
   assert.match(context, /not configured/);
   assert.match(context, /HYDRADB_DATABASE/);
   assert.doesNotMatch(context, /HYDRADB_TENANT_ID/);
+});
+
+// ---- no API key: hosted first, then local dev mode ----------------------------------------
+
+const NO_KEY_CHOICE = [
+  "No API key configured. Choose one option:",
+  "1. Hosted HydraDB (recommended):",
+  "No account: npx -y @hydradb/setup@latest init -y --agent cursor --claimable --plugin",
+  "The database is free for 30 days. Claim it to keep it.",
+  "With an account: npx -y @hydradb/setup@latest init --agent cursor --account --plugin",
+  "2. Local dev mode (free, no account):",
+  'pip install "selfgraph[mcp,kuzu]" && selfgraph install'
+];
+
+function assertNoKeyChoice(text) {
+  const lines = text.split("\n").map((line) => line.trim());
+  const at = NO_KEY_CHOICE.map((want) => lines.indexOf(want));
+  assert.ok(!at.includes(-1), `missing a line in:\n${text}`);
+  assert.deepEqual(at, [...at].sort((a, b) => a - b), "hosted comes before local");
+  assert.doesNotMatch(text, /later release/);
+}
+
+test("with no API key, session start, query and doctor print the hosted-first setup choice", async () => {
+  const cwd = tempDir("nokey-ws");
+  const env = { CLAUDE_PLUGIN_DATA: tempDir("nokey-data") };
+
+  const start = await runHook("session-start", { cwd, env });
+  assertNoKeyChoice(JSON.parse(start.stdout).hookSpecificOutput.additionalContext);
+
+  const query = await runHook("query", { cwd, env, args: ["deploy steps"] });
+  assert.equal(query.code, 1);
+  assertNoKeyChoice(query.stderr);
+
+  const doctor = await runHook("doctor", { cwd, env });
+  assert.equal(doctor.code, 0);
+  assertNoKeyChoice(doctor.stdout);
+
+  const doctorJson = await runHook("doctor", { cwd, env, args: ["--json"] });
+  assertNoKeyChoice(JSON.parse(doctorJson.stdout).nextSteps);
+});
+
+test("with an API key but no database, the short not-configured message stays", async () => {
+  const cwd = tempDir("keyonly-ws");
+  const env = { HYDRADB_API_KEY: "test-key", CLAUDE_PLUGIN_DATA: tempDir("keyonly-data") };
+
+  const start = await runHook("session-start", { cwd, env });
+  const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
+  assert.match(context, /Set HYDRADB_API_KEY and HYDRADB_DATABASE, or add one of/);
+  assert.doesNotMatch(context, /Choose one option/);
+
+  const query = await runHook("query", { cwd, env, args: ["deploy steps"] });
+  assert.equal(query.stderr.trim(), "HydraDB is not configured");
+
+  const doctorJson = await runHook("doctor", { cwd, env, args: ["--json"] });
+  assert.equal(JSON.parse(doctorJson.stdout).nextSteps, undefined);
+});
+
+test("the key file that setup --plugin writes ({apiKey, tenantId}) configures the plugin", async () => {
+  const cwd = tempDir("nokey-local-ws");
+  fs.writeFileSync(
+    path.join(cwd, ".hydradb-plugin.local.json"),
+    JSON.stringify({ apiKey: "test-key", tenantId: "test-db" })
+  );
+  const start = await runHook("session-start", { cwd, env: { CLAUDE_PLUGIN_DATA: tempDir("nokey-local-data") } });
+  const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(context, /not configured/);
+  assert.match(context, /HydraDB is active/);
 });
 
 // ---- bootstrap ---------------------------------------------------------------------------

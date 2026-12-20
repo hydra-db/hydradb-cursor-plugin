@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
-import { formatStatus, loadConfig, PROJECT_CONFIG_FILES } from "./lib/config.mjs";
+import { formatStatus, loadConfig, noApiKeyMessage, PROJECT_CONFIG_FILES } from "./lib/config.mjs";
 import { HOST } from "./lib/host.mjs";
 import { buildHydraContextBlock } from "./lib/context-format.mjs";
 import {
@@ -423,11 +423,15 @@ async function handleSessionStart() {
 
   if (!configResult.configured) {
     lines.push("HydraDB plugin is installed but not configured.");
-    lines.push(
-      `Set HYDRADB_API_KEY and HYDRADB_DATABASE, or add one of ${PROJECT_CONFIG_FILES.join(
-        ", "
-      )} to the workspace.`
-    );
+    if (!configResult.config.apiKey) {
+      lines.push(noApiKeyMessage());
+    } else {
+      lines.push(
+        `Set HYDRADB_API_KEY and HYDRADB_DATABASE, or add one of ${PROJECT_CONFIG_FILES.join(
+          ", "
+        )} to the workspace.`
+      );
+    }
   } else {
     lines.push(`HydraDB is active for workspace "${configResult.workspaceName}".`);
     lines.push(`sub-tenant: ${configResult.config.subTenantId}`);
@@ -826,14 +830,24 @@ function formatStatusText(summary) {
   ].join("\n");
 }
 
+// With no API key, say how to get one; a key without a database keeps the short message.
+function notConfiguredError(runtime) {
+  return new Error(
+    runtime.configResult.config.apiKey
+      ? "HydraDB is not configured"
+      : `HydraDB is not configured.\n${noApiKeyMessage()}`
+  );
+}
+
 async function handleStatus(args) {
   const runtime = await getRuntime();
   const summary = formatStatus(runtime.configResult, runtime.state);
+  const nextSteps = runtime.configResult.config.apiKey ? "" : noApiKeyMessage();
   if (args.includes("--json")) {
-    emitJson(summary);
+    emitJson(nextSteps ? { ...summary, nextSteps } : summary);
     return;
   }
-  process.stdout.write(`${formatStatusText(summary)}\n`);
+  process.stdout.write(`${formatStatusText(summary)}\n${nextSteps ? `${nextSteps}\n` : ""}`);
 }
 
 function formatLastRecallText(lastRecall) {
@@ -888,7 +902,7 @@ async function handleRemember(args) {
 
   const runtime = await getRuntime();
   if (!runtime.client) {
-    throw new Error("HydraDB is not configured");
+    throw notConfiguredError(runtime);
   }
 
   const sanitizedText = redactSecrets(text).trim();
@@ -925,7 +939,7 @@ async function handleSaveSession(args) {
   const jsonMode = args.includes("--json");
   const runtime = await getRuntime();
   if (!runtime.client) {
-    throw new Error("HydraDB is not configured");
+    throw notConfiguredError(runtime);
   }
 
   const sessionId = resolveSessionId(args.filter((arg) => arg !== "--json"), runtime.state);
@@ -1020,7 +1034,7 @@ async function handleRecall(args, commandName = "recall") {
 
   const runtime = await getRuntime();
   if (!runtime.client) {
-    throw new Error("HydraDB is not configured");
+    throw notConfiguredError(runtime);
   }
 
   const payload = {
@@ -1042,7 +1056,7 @@ async function handleSyncWorkspace(args) {
   const runtime = await getRuntime();
 
   if (!runtime.client) {
-    throw new Error("HydraDB is not configured");
+    throw notConfiguredError(runtime);
   }
 
   const summary = await syncWorkspaceLocked(runtime, { force });
