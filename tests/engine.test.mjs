@@ -951,3 +951,42 @@ test("bootstrap points at a config file the plugin reads, and leaves the home fo
   assert.equal(status.configured, true, JSON.stringify(status.errors));
   assert.ok(status.configSources.includes(configPath));
 });
+
+test("every request names the plugin and its version in X-HydraDB-Client", async () => {
+  const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const calls = { query: 0, ingest: 0 };
+  const clients = [];
+  const http = await import("node:http");
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      clients.push(req.headers["x-hydradb-client"]);
+      const body = Buffer.concat(chunks).toString("utf8");
+      const ids = [...new Set([...body.matchAll(/claude-(?:turn|session):[\w.:-]+/g)].map((m) => m[0]))];
+      const ingest = /ingest/.test(req.url);
+      calls[ingest ? "ingest" : "query"] += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(ingest
+        ? { success: true, data: { success: true, results: ids.map((id) => ({ id, status: "queued" })) }, meta: {} }
+        : { success: true, data: { chunks: [] }, meta: {} }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const env = {
+    HYDRADB_API_KEY: "test-key",
+    HYDRADB_DATABASE: "test-db",
+    HYDRADB_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    HYDRADB_CAPTURE_MODE: "turn",
+    CLAUDE_PLUGIN_DATA: tempDir("client-header-data")
+  };
+  const cwd = tempDir("client-header-ws");
+  try {
+    await runHook("user-prompt-submit", { env, cwd, stdin: JSON.stringify({ session_id: "s", prompt: "which queue does the orders service read from?" }) });
+    await runHook("stop", { env, cwd, stdin: JSON.stringify({ session_id: "s", last_assistant_message: "The orders service reads from the orders queue." }) });
+  } finally {
+    server.close();
+  }
+  assert.ok(calls.query > 0 && calls.ingest > 0, JSON.stringify(calls));
+  assert.deepEqual(clients, Array(clients.length).fill(`hydradb-cursor-plugin/${version}`));
+});
