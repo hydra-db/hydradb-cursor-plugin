@@ -922,8 +922,8 @@ test("the not-configured message names HYDRADB_DATABASE, not the deprecated name
 const NO_KEY_CHOICE = [
   "No API key configured. Choose one option:",
   "1. Hosted HydraDB (recommended):",
-  "No account: npx -y @hydradb/setup@latest init -y --agent cursor --claimable --plugin",
-  "The database is free for 30 days. Claim it to keep it.",
+  "No account: npx -y @hydradb/setup@latest init -y --agent cursor --claimable --plugin --email <address>",
+  "Use the person's own email: only they can claim the database. Unclaimed, it is deleted after 3 days.",
   "With an account: npx -y @hydradb/setup@latest init --agent cursor --account --plugin",
   "2. Local dev mode (free, no account):",
   'pip install "selfgraph[mcp,kuzu]" && selfgraph install'

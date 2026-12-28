@@ -16,8 +16,8 @@ export function noApiKeyMessage() {
   return [
     "No API key configured. Choose one option:",
     "1. Hosted HydraDB (recommended):",
-    `   No account: npx -y @hydradb/setup@latest init -y --agent ${HOST.setupAgent} --claimable --plugin`,
-    "   The database is free for 30 days. Claim it to keep it.",
+    `   No account: npx -y @hydradb/setup@latest init -y --agent ${HOST.setupAgent} --claimable --plugin --email <address>`,
+    "   Use the person's own email: only they can claim the database. Unclaimed, it is deleted after 3 days.",
     `   With an account: npx -y @hydradb/setup@latest init --agent ${HOST.setupAgent} --account --plugin`,
     "2. Local dev mode (free, no account):",
     '   pip install "selfgraph[mcp,kuzu]" && selfgraph install'
