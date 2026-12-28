@@ -38,6 +38,15 @@ to the Claude Code plugin - see [docs/usage.md](docs/usage.md) and `config.examp
 The plugin calls the HydraDB v2 API. For the API reference, see
 [docs.hydradb.com/api-reference/v2](https://docs.hydradb.com/api-reference/v2).
 
+## Privacy and terms
+
+- [Privacy Policy](https://hydradb.com/privacy-policy)
+- [Terms of Service](https://hydradb.com/terms-of-service)
+
+## For marketplace reviewers
+
+The plugin uses a HydraDB API key and database (see Quick start). The bundled MCP server at `https://mcp.hydradb.com` signs in with HydraDB OAuth in the browser, so no API key is needed for it. Use a HydraDB test account to review; contact support@hydradb.com if you need test credentials.
+
 ## License
 
 [Apache 2.0](LICENSE) - Copyright (c) 2026 HydraDB
