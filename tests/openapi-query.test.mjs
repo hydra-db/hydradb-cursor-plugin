@@ -251,6 +251,55 @@ test("credentials in server text cannot leak through tables, headings, or the wr
   assert.ok(context.includes(facts));
 });
 
+test("explicit Bearer headers redact short credentials without changing unlabeled prose", () => {
+  const prose = "Use the Bearer flow when calling the ledger service.";
+  const lines = [prose, "Authorization: Bearer tmp123", '"authorization": "bEaReR x~/+="'];
+  const memory = normalizeRetrievalResponse({ chunks: [], llm_prompt: lines.join("\n") });
+  const context = buildHydraContextBlock({ query: "q", memory });
+  assert.ok(context.includes(prose));
+  assert.match(context, /Authorization: Bearer \[REDACTED:bearer\]/);
+  assert.ok(context.includes('"authorization": "bEaReR [REDACTED:bearer]"'));
+  assert.doesNotMatch(context, /tmp123|x~\/\+=/);
+});
+
+test("an incomplete key in the last result cannot consume the following facts", () => {
+  const first = [
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "SyntheticCompleteKey",
+    "## Related facts\n\nFacts from the knowledge graph in the stored result.",
+    "-----END RSA PRIVATE KEY-----",
+    "The migration must stay reversible.",
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "SyntheticIncompleteKey"
+  ].join("\n");
+  const chunks = [{ id: "one", source_title: "Migration note", chunk_content: first }];
+  const facts = "## Related facts\n\nFacts from the knowledge graph.\n\n- The ledger team owns the cutover.";
+  const llm_prompt = `${resultPrompt(chunks)}\n\n${facts}`;
+  for (const chunk_content of [first, "A preview of the stored migration note."]) {
+    const memory = normalizeRetrievalResponse({ chunks: [{ ...chunks[0], chunk_content }], llm_prompt });
+    const context = buildHydraContextBlock({ query: "q", memory });
+    assert.doesNotMatch(context, /Synthetic(?:Complete|Incomplete)Key|in the stored result/);
+    assert.ok(context.includes("The migration must stay reversible."));
+    assert.ok(context.includes(facts));
+  }
+});
+
+test("an exact multiline query echo does not turn an empty search into context", async () => {
+  const query = "Which team owns cutover?\n\nInclude the rollback contact.";
+  const empty = "No results found for this query.";
+  const echo = `# Instructions\n\nThis is the response markdown for the query: ${query}\n\n`;
+  const facts = "## Related facts\n\nFacts from the knowledge graph.\n\n- The ledger team owns the cutover.";
+  let llmPrompt = echo + empty;
+  const client = new HydraClient({ sdkClient: { query: async () => ({
+    success: true, data: { chunks: [], llm_prompt: llmPrompt }
+  }) } });
+  const build = (memory) => buildHydraContextBlock({ query, memory });
+  assert.equal(build(await client.recallMemories(query)), "");
+  assert.equal(build(await client.recallKnowledge(query)), "");
+  llmPrompt = `${echo}${facts}\n\n${empty}`;
+  assert.ok(build(await client.recallMemories(query)).includes(facts));
+});
+
 test("the exact empty marker is skipped but facts and warnings are not", async () => {
   const empty = "# Instructions\n\nThis is the response markdown for the query: q\n\nNo results found for this query.";
   const data = { chunks: [], llm_prompt: empty };

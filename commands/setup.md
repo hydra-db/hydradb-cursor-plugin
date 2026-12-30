@@ -65,4 +65,4 @@ node "${CURSOR_PLUGIN_ROOT}/scripts/plugin.mjs" doctor
 
 12. If HydraDB feels slow or the user wants tighter hook budgets, suggest lowering `requestTimeoutMs` and `writeTimeoutMs`, or setting `HYDRADB_REQUEST_TIMEOUT_MS` and `HYDRADB_WRITE_TIMEOUT_MS`.
 
-13. If the plugin is configured but the user is unsure whether prompt-time recall actually ran, suggest `/hydradb:last-recall`. Do not claim that no context was injected unless that command or explicit recall output confirms it.
+13. If the plugin is configured but the user is unsure whether prompt-time recall ran, suggest `/hydradb:last-recall`. It reports what the plugin recorded as emitted, not whether Cursor delivered it to the model.

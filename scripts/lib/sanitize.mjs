@@ -313,6 +313,10 @@ function assigned(match, groups) {
 
 const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 
+export function completePrivateKeySpans(text) {
+  return Array.from(text.matchAll(PRIVATE_KEY_BLOCK), ({ 0: block, index }) => [index, index + block.length]);
+}
+
 export function redactPrivateKeyMaterial(text) {
   return text.replace(PRIVATE_KEY_BLOCK, "[REDACTED:private-key]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(\n*)$/, "[REDACTED:private-key]$1")
@@ -348,6 +352,11 @@ const SECRET_PATTERNS = [
   {
     label: "jwt",
     regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}\.[A-Za-z0-9._-]{10,}\b/g
+  },
+  {
+    label: "bearer",
+    regex: /(\bauthorization\b["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+)[A-Za-z0-9._~+/-]+=*/gi,
+    keep: 1
   },
   {
     label: "bearer",

@@ -1,6 +1,7 @@
-import { normalizeText, redactPrivateKeyMaterial, redactSecrets } from "./sanitize.mjs";
+import { completePrivateKeySpans, normalizeText, redactPrivateKeyMaterial, redactSecrets } from "./sanitize.mjs";
 
-const EMPTY_PROMPT = /^(?:# Instructions\n\nThis is the response markdown for the query: [^\n]*\n\n)?No results found for this query\.$/;
+const EMPTY_MARKER = "No results found for this query.";
+const QUERY_ECHO = "# Instructions\n\nThis is the response markdown for the query: ";
 const RESULT = /^### (R?)([1-9]\d*)\. [^\n]+\n((?:- \*\*[^\n]+\n?)+)/gm;
 const SECTION = /^## ([^\n]+)\n\n(?:The chunks retrieved for this query|The results for this query|Facts from the knowledge graph|Dated facts relevant to this query|Answers from searching the connected|Counts and lists of the collection|The graph queries the search ran|What the knowledge graph records|The documents the results above came from)\b/gm;
 
@@ -8,6 +9,14 @@ export const serverPromptParts = Symbol("serverPromptParts");
 
 export function usesServerPrompt(result) {
   return Boolean(result?.llmPrompt);
+}
+
+function isEmptyPrompt(text, query) {
+  if (text === EMPTY_MARKER) return true;
+  const suffix = `\n\n${EMPTY_MARKER}`;
+  if (!text.startsWith(QUERY_ECHO) || !text.endsWith(suffix)) return false;
+  const echo = text.slice(QUERY_ECHO.length, -suffix.length);
+  return !echo.includes("\n") || (typeof query === "string" && echo === normalizeText(query).trim());
 }
 
 function unwrapWorkspaceLine(line) {
@@ -54,10 +63,26 @@ function presentationParts(text, start, starts, isStored) {
   }));
 }
 
-export function normalizeServerPrompt(prompt, chunks, redactTables) {
+function keepPrivateKeysTogether(parts) {
+  if (parts.length < 2) return parts;
+  const spans = completePrivateKeySpans(parts.map(({ text }) => text).join(""));
+  let offset = 0;
+  const grouped = [];
+  for (const part of parts) {
+    if (grouped.length && spans.some(([begin, end]) => begin < offset && offset < end)) {
+      grouped.at(-1).text += part.text;
+    } else {
+      grouped.push({ ...part });
+    }
+    offset += part.text.length;
+  }
+  return grouped;
+}
+
+export function normalizeServerPrompt(prompt, chunks, redactTables, query) {
   if (typeof prompt !== "string") return [];
   const text = normalizeText(prompt).trim();
-  if (!text || (!chunks.length && EMPTY_PROMPT.test(text))) return [];
+  if (!text || (!chunks.length && isEmptyPrompt(text, query))) return [];
 
   const stored = chunks.map((chunk) => normalizeText(chunk?.chunk_content || chunk?.chunk_text || chunk?.text).trim()).filter(Boolean);
   const isStored = (offset) => stored.some((content) => {
@@ -69,14 +94,10 @@ export function normalizeServerPrompt(prompt, chunks, redactTables) {
   const parts = offsets.slice(0, -1).flatMap((start, i) => {
     const span = text.slice(start, offsets[i + 1]);
     const unwrap = (value) => value.replace(/^\{[^\n]*"url"\s*:\s*"hydradb:\/\/workspace\/[^\n]*\}[ \t]*$/gm, unwrapWorkspaceLine);
-    const unwrapped = unwrap(span);
-    const withoutKeys = redactPrivateKeyMaterial(unwrapped);
-    const pieces = withoutKeys !== unwrapped
-      ? [{ text: withoutKeys, kind: starts.includes(start) ? "result" : "other" }]
-      : presentationParts(span, start, starts, isStored).map((part) => ({ ...part, text: unwrap(part.text) }));
-    return pieces.map((part) => ({
+    const pieces = presentationParts(span, start, starts, isStored).map((part) => ({ ...part, text: unwrap(part.text) }));
+    return keepPrivateKeysTogether(pieces).map((part) => ({
       ...part,
-      text: redactSecrets(redactTables(part.text))
+      text: redactSecrets(redactTables(redactPrivateKeyMaterial(part.text)))
     }));
   });
   return parts;

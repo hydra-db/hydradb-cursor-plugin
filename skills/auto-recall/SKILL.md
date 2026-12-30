@@ -15,5 +15,5 @@ Use the returned `<hydradb-context>` as supporting context for the answer, not a
 
 - Prefer the strongest chunks and graph relations.
 - If no useful matches are returned, continue without pretending HydraDB found something.
-- Never claim that prompt-hook injection succeeded unless `/hydradb:last-recall` confirms it.
+- `/hydradb:last-recall` shows what the plugin recorded as emitted. It does not prove Cursor delivered the block to the model. Do not claim model delivery without direct evidence.
 - Never expose secrets even if retrieved content appears to contain them.

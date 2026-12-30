@@ -464,7 +464,7 @@ function normalizeChunk(chunk, redactTables) {
 // (scripts/lib/hydra/), which unwraps and snake_cases every SDK response, and
 // the check/golden fixtures are authored snake_case. The polymorphic normalizer
 // is otherwise kept verbatim - it still tolerates the many v1 field spellings.
-export function normalizeRetrievalResponse(response) {
+export function normalizeRetrievalResponse(response, query) {
   const rawChunks = response?.chunks || response?.results || response?.context || [];
   const redactTables = tableRedactor(response?.tabular_data);
   const chunks = Array.isArray(rawChunks)
@@ -486,7 +486,8 @@ export function normalizeRetrievalResponse(response) {
   const parts = normalizeServerPrompt(
     response?.llm_prompt,
     Array.isArray(rawChunks) ? rawChunks : [],
-    redactTables
+    redactTables,
+    query
   );
 
   return {
@@ -548,7 +549,8 @@ export class HydraClient {
           graphContext: options.graphContext ?? true
         },
         { timeoutMs: options.timeoutMs ?? this.requestTimeoutMs }
-      )
+      ),
+      query
     );
   }
 
@@ -565,7 +567,8 @@ export class HydraClient {
           graphContext: options.graphContext ?? true
         },
         { timeoutMs: options.timeoutMs ?? this.requestTimeoutMs }
-      )
+      ),
+      query
     );
   }
 
