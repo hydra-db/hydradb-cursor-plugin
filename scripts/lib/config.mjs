@@ -67,7 +67,7 @@ export const DEFAULTS = {
   ingestionMode: "memory",
   recallMode: "fast",
   graphContext: true,
-  maxContextChars: 7000,
+  maxContextChars: null,
   maxMemoryResults: 6,
   maxKnowledgeResults: 4,
   requestTimeoutMs: 15000,
@@ -383,7 +383,9 @@ export async function loadConfig(cwd, dataDir) {
     autoIngest: parseEnvBoolean("HYDRADB_AUTO_INGEST", errors),
     graphContext: parseEnvBoolean("HYDRADB_GRAPH_CONTEXT", errors),
     debug: parseEnvBoolean("HYDRADB_DEBUG", errors),
-    maxContextChars: parseEnvNumber("HYDRADB_MAX_CONTEXT_CHARS"),
+    maxContextChars: process.env.HYDRADB_MAX_CONTEXT_CHARS === undefined
+      ? undefined
+      : Number(process.env.HYDRADB_MAX_CONTEXT_CHARS),
     maxMemoryResults: parseEnvNumber("HYDRADB_MAX_MEMORY_RESULTS"),
     maxKnowledgeResults: parseEnvNumber("HYDRADB_MAX_KNOWLEDGE_RESULTS"),
     requestTimeoutMs: parseEnvNumber("HYDRADB_REQUEST_TIMEOUT_MS"),
@@ -454,8 +456,8 @@ export async function loadConfig(cwd, dataDir) {
     recallMode: merged.recallMode === "thinking" ? "thinking" : "fast",
     graphContext: parseBoolean(merged.graphContext, DEFAULTS.graphContext, errors, "graphContext"),
     maxContextChars: parseNumber(
-      merged.maxContextChars,
-      DEFAULTS.maxContextChars,
+      merged.maxContextChars === Infinity ? NaN : merged.maxContextChars,
+      merged.maxContextChars == null ? DEFAULTS.maxContextChars : 7000,
       errors,
       "maxContextChars",
       { min: 512 }

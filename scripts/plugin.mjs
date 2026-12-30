@@ -9,9 +9,12 @@ import process from "node:process";
 import { formatStatus, loadConfig, noApiKeyMessage, PROJECT_CONFIG_FILES } from "./lib/config.mjs";
 import { HOST } from "./lib/host.mjs";
 import { buildHydraContextBlock } from "./lib/context-format.mjs";
+import { renderRecallBlock } from "./lib/recall-output.mjs";
+import { usesServerPrompt } from "./lib/server-prompt.mjs";
 import {
   combineRecallErrors,
   DEFAULT_MEMORY_CAPTURE_INSTRUCTIONS,
+  fullChunkText,
   HydraClient
 } from "./lib/hydra-client.mjs";
 import { redactSecrets, wasRedacted } from "./lib/sanitize.mjs";
@@ -102,8 +105,7 @@ function emitJson(value) {
 
 function emitHookContext(hookEventName, additionalContext) {
   // Cursor reads a flat { additional_context } field; Claude/Codex read the
-  // nested hookSpecificOutput shape. Only sessionStart/postToolUse can inject on
-  // Cursor, so any other event emits nothing there.
+  // nested hookSpecificOutput shape.
   if (process.env.HYDRADB_HOOK_FORMAT === "cursor") {
     if (additionalContext) {
       emitJson({ additional_context: additionalContext });
@@ -617,11 +619,9 @@ async function handleUserPromptSubmit() {
 
   const recall = await performRecall(client, configResult.config, prompt);
 
-  const additionalContext = buildHydraContextBlock({
-    query: prompt,
-    memory: recall.memory,
-    knowledge: recall.knowledge,
-    errors: recall.errors,
+  const additionalContext = await renderRecallBlock({ query: prompt, ...recall }, {
+    cwd: runtime.cwd,
+    hostLimit: process.env.HYDRADB_HOOK_FORMAT === "cursor" ? HOST.hookContextChars : undefined,
     maxContextChars: configResult.config.maxContextChars
   });
 
@@ -787,7 +787,7 @@ function usage() {
       "  node scripts/plugin.mjs user-prompt-submit",
       "  node scripts/plugin.mjs post-tool-use",
       "  node scripts/plugin.mjs stop",
-      "  node scripts/plugin.mjs query [--json] <query>",
+      "  node scripts/plugin.mjs query [--json|--for-cursor] <query>",
       "  node scripts/plugin.mjs ingest [--json] [--force]            (sync workspace)",
       "  node scripts/plugin.mjs ingest --note [--json] <text>        (store a memory)",
       "  node scripts/plugin.mjs ingest --session [--json] [id]       (upsert session)",
@@ -818,7 +818,7 @@ function formatStatusText(summary) {
     `ingestionMode: ${summary.resolvedConfig.ingestionMode}`,
     `recallMode: ${summary.resolvedConfig.recallMode}`,
     `graphContext: ${summary.resolvedConfig.graphContext}`,
-    `maxContextChars: ${summary.resolvedConfig.maxContextChars}`,
+    `maxContextChars: ${summary.resolvedConfig.maxContextChars ?? "not set"}`,
     `requestTimeoutMs: ${summary.resolvedConfig.requestTimeoutMs}`,
     `writeTimeoutMs: ${summary.resolvedConfig.writeTimeoutMs}`,
     `maxMemoryCharsPerChunk: ${summary.resolvedConfig.maxMemoryCharsPerChunk}`,
@@ -994,7 +994,7 @@ function renderRecallText(result) {
     lines.push("Memories:");
     if (result.memory.chunks.length) {
       for (const chunk of result.memory.chunks) {
-        lines.push(`- ${chunk.title || "Memory"}: ${chunk.text}`);
+        lines.push(`- ${chunk.title || "Memory"}: ${chunk[fullChunkText] ?? chunk.text}`);
       }
     } else {
       lines.push("- none");
@@ -1009,7 +1009,7 @@ function renderRecallText(result) {
     lines.push("Knowledge:");
     if (result.knowledge.chunks.length) {
       for (const chunk of result.knowledge.chunks) {
-        lines.push(`- ${chunk.title || "Knowledge"}: ${chunk.text}`);
+        lines.push(`- ${chunk.title || "Knowledge"}: ${chunk[fullChunkText] ?? chunk.text}`);
       }
     } else {
       lines.push("- none");
@@ -1020,13 +1020,17 @@ function renderRecallText(result) {
     lines.push("");
     lines.push(`errors: ${result.errors.join(" | ")}`);
   }
+  for (const [label, response] of [["memory", result.memory], ["knowledge", result.knowledge]]) {
+    if (response.warnings?.length) lines.push(`${label} warnings: ${JSON.stringify(response.warnings)}`);
+  }
 
   return lines.join("\n");
 }
 
 async function handleRecall(args, commandName = "recall") {
   const jsonMode = args.includes("--json");
-  const rawQuery = args.filter((arg) => arg !== "--json").join(" ").trim();
+  const cursorMode = args.includes("--for-cursor");
+  const rawQuery = args.filter((arg) => arg !== "--json" && arg !== "--for-cursor").join(" ").trim();
   const query = redactSecrets(rawQuery).trim();
   if (!query) {
     throw new Error(`${commandName} requires a query`);
@@ -1043,11 +1047,22 @@ async function handleRecall(args, commandName = "recall") {
   };
 
   if (jsonMode) {
-    emitJson(payload);
+    const additionalContext = buildHydraContextBlock(payload);
+    emitJson({
+      ...payload,
+      memory: { ...payload.memory, llmPrompt: undefined },
+      knowledge: { ...payload.knowledge, llmPrompt: undefined },
+      ...(additionalContext ? { additionalContext } : {})
+    });
     return;
   }
 
-  process.stdout.write(`${renderRecallText(payload)}\n`);
+  const text = cursorMode
+    ? await renderRecallBlock(payload, { cwd: runtime.cwd, hostLimit: HOST.shellOutputChars - 1 })
+    : usesServerPrompt(payload.memory) || usesServerPrompt(payload.knowledge)
+      ? buildHydraContextBlock(payload)
+      : renderRecallText(payload);
+  process.stdout.write(`${text || "No results found for this query."}\n`);
 }
 
 async function handleSyncWorkspace(args) {

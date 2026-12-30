@@ -1,6 +1,6 @@
 ---
 name: last-recall
-description: Show the most recent auto-recall payload. Use to debug whether recall ran, what HydraDB returned, or what was injected.
+description: Show the most recent auto-recall payload. Use to debug whether recall ran, what HydraDB returned, or what the plugin emitted.
 ---
 
 Inspect the last auto-recall payload recorded by the plugin:
@@ -17,4 +17,4 @@ Summarize:
 - whether an `additionalContext` block was emitted
 - any recall errors
 
-If `additionalContext` is present, show the important parts of what would have been injected into Claude's context.
+If `additionalContext` is present, show the important parts of what the plugin recorded as emitted. This does not verify that Cursor delivered the block to the model.

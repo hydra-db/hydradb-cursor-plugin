@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { HOST as RUNTIME_HOST } from "../scripts/lib/host.mjs";
 
 import { createApi, throwawayDatabaseName } from "./lib/api.mjs";
 import { adapterKey, HOST, NOTE_TITLE, sessionTitle, TRANSCRIPT_HEADING } from "./lib/host.mjs";
@@ -105,6 +106,26 @@ function assertRecalledWhole(json, id, text) {
     assert.fail(`recall changed ${id} at character ${at}: stored ${JSON.stringify(text.slice(at, at + 60))}, got ${JSON.stringify(chunk.text.slice(at, at + 60))} (${chunk.text.length} of ${text.length} characters)`);
   }
   return chunk;
+}
+
+function assertModelResult(context, id, title, text) {
+  const headings = [...context.matchAll(/^### R?\d+\. ([^\n]+)\n((?:- \*\*[^\n]+\n)+)\n\*\*Original content:\*\*\n/gm)];
+  const match = headings.find((entry) =>
+    [...entry[2].matchAll(/(?:^- | · )\*\*Id:\*\* ([^\n]+?)(?= · |\n)/gm)].some(([, value]) => value === id)
+  );
+  if (match) {
+    assert.equal(match[1], title);
+    assert.ok(context.slice(match.index + match[0].length).startsWith(`${text}\n`), "the server block changed the original text");
+  } else {
+    assert.ok(context.includes(`Source: ${title}\n${text}\n`) || context.includes(`- ${title}: ${text}\n`),
+      "the exact title and complete text are missing from the model output");
+  }
+}
+
+function readOverflow(context) {
+  const file = /; use Read on (".*") \(in ranges if needed\)\]/.exec(context)?.[1];
+  assert.ok(file, "omitted recall did not name a readable file");
+  return fs.readFileSync(JSON.parse(file), "utf8");
 }
 
 function describeChunks(json) {
@@ -307,12 +328,14 @@ scenario("query.memory", { covers: ["cmd:query"] }, async () => {
   assert.equal(json.code, 0, json.stderr);
   const payload = parseStdoutJson(json.stdout);
   assert.deepEqual(payload.errors, []);
-  const chunk = assertRecalledWhole(payload, seed.ids.noteByText[TEXT.note], TEXT.note);
+  const id = seed.ids.noteByText[TEXT.note];
+  const chunk = assertRecalledWhole(payload, id, TEXT.note);
   assert.equal(chunk.title, NOTE_TITLE);
+  assertModelResult(payload.additionalContext, id, NOTE_TITLE, TEXT.note);
 
   const text = await notes.run(["query", `payments release rule ${token("pay")}`]);
   assert.equal(text.code, 0, text.stderr);
-  assert.ok(text.stdout.includes(`- ${NOTE_TITLE}: ${TEXT.note}\n`), "the human output does not show the stored note whole");
+  assertModelResult(text.stdout, id, NOTE_TITLE, TEXT.note);
 });
 
 for (const alias of ["search", "recall"]) {
@@ -347,13 +370,15 @@ scenario("query.both", {}, async () => {
 
 scenario("recall.inject", { covers: hookKeys("user-prompt-submit") }, async () => {
   const { notes } = seed.sandboxes;
-  const result = await runHook(notes, "user-prompt-submit", hookInput.userPromptSubmit(notes, `${SESSION_ID}-r`, `When can the payments service deploy, per ${token("pay")}?`));
+  const result = await runHostHook(notes, hookSpec("user-prompt-submit"), `${SESSION_ID}-r`, {
+    prompt: `When can the payments service deploy, per ${token("pay")}?`
+  });
   assertHookContract("user-prompt-submit", result);
   assertNoKey(result);
   const context = hookContext(parseStdoutJson(result.stdout));
   assert.match(context, /^<hydradb-context>/);
-  assert.ok(context.includes(`Source: ${NOTE_TITLE}\n${TEXT.note}\n`), "the injected context does not carry the stored note whole");
-  assert.ok(context.length <= 7000);
+  assertModelResult(context, seed.ids.noteByText[TEXT.note], NOTE_TITLE, TEXT.note);
+  assert.ok(context.length <= RUNTIME_HOST.hookContextChars);
 });
 
 scenario("last_recall.output", { covers: ["cmd:last-recall"] }, async () => {
@@ -394,11 +419,8 @@ scenario("recall.caps.chunk", {}, async () => {
   const result = await runHook(notes, "user-prompt-submit", hookInput.userPromptSubmit(notes, `${SESSION_ID}-c`, `Summarise the ledger cutover incident review ${token("inc")}`));
   assertHookContract("user-prompt-submit", result);
   const context = hookContext(parseStdoutJson(result.stdout));
-  assert.ok(context.includes(TEXT.long.slice(0, 300)), "the long note was not injected");
-  assert.ok(
-    context.includes(TEXT.long) || /truncated|omitted|characters? (cut|dropped)|more in hydradb/i.test(context),
-    "the 700 character chunk cap cut the stored note and the block does not say so"
-  );
+  const full = context.includes(TEXT.long) ? context : readOverflow(context);
+  assertModelResult(full, seed.ids.noteByText[TEXT.long], NOTE_TITLE, TEXT.long);
 });
 
 scenario("recall.caps.block", {}, async () => {
@@ -413,9 +435,10 @@ scenario("recall.caps.block", {}, async () => {
   const context = hookContext(parseStdoutJson(result.stdout));
   assert.ok(context.length <= 1200, `block is ${context.length} characters`);
   const lastRecall = parseStdoutJson((await notes.run(["last-recall", "--json"])).stdout);
-  const shown = (context.match(/^Chunk \d+$/gm) || []).length;
+  const shown = (context.match(/^Chunk \d+$|^### R?\d+\. .+\n- \*\*Relevance:\*\*/gm) || []).length;
   assert.ok(lastRecall.memoryCount > shown, "the block cap did not cut anything; the scenario needs more recalled text");
-  assert.match(context, /truncated|omitted|more results|\d+ more/i, `the block shows ${shown} of ${lastRecall.memoryCount} recalled chunks and does not say so`);
+  assert.match(context, /^\[omitted: .+\]$/m, `the block shows ${shown} of ${lastRecall.memoryCount} recalled chunks and does not say so`);
+  assert.ok(readOverflow(context).length > context.length);
 });
 
 scenario("capture.stop.session", { covers: hookKeys("stop") }, async () => {

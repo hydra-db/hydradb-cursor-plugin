@@ -549,14 +549,15 @@ const SAMPLE_RETRIEVAL = {
 export async function runGoldenTests(root) {
   const goldenDir = path.join(root, "conformance", "golden");
 
-  // query/search --json payload shape: {query, searchMode, memory, knowledge, errors}
+  // query/search --json payload shape: {query, searchMode, memory, knowledge, errors, additionalContext}
   const normalized = normalizeRetrievalResponse(SAMPLE_RETRIEVAL);
   const queryPayload = {
     query: "sample",
     searchMode: "both",
     memory: normalized,
     knowledge: normalized,
-    errors: []
+    errors: [],
+    additionalContext: "<hydradb-context>…</hydradb-context>"
   };
   await assertGolden(goldenDir, "query", keyShape(queryPayload));
 

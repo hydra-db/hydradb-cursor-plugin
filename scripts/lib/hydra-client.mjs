@@ -1,5 +1,6 @@
 import { createHydraWrapper, classifyIngestion } from "./hydra/index.mjs";
-import { chunkCutMarker, redactSecrets, truncateMarked, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
+import { chunkCutMarker, redactPrivateKeyMaterial, redactSecrets, truncateMarked, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
+import { normalizeServerPrompt, serverPromptParts } from "./server-prompt.mjs";
 
 const DEFAULT_API_BASE = "https://api.hydradb.com";
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -124,7 +125,7 @@ function extractChunkRelations(chunk) {
 // names without treating ordinary words such as tokenizer as credentials.
 const compactCredentialAliases = new Set(
   ["", "access", "refresh", "auth", "authentication", "bearer", "id", "session", "api", "client", "service", "user", "app", "oauth", "db", "database"]
-    .flatMap((prefix) => ["password", "token", "secret", "apikey", "authorization", "cookie", "privatekey"]
+    .flatMap((prefix) => ["password", "passwd", "pwd", "token", "secret", "apikey", "accesskey", "authorization", "cookie", "privatekey", "credential", "credentials"]
       .flatMap((suffix) => [prefix + suffix, prefix + suffix + "value", prefix + suffix + "header"]))
 );
 
@@ -136,26 +137,93 @@ function isCredentialKey(key) {
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   if (parts.length > 1 && ["value", "header"].includes(parts.at(-1))) parts.pop();
-  const tail = parts.slice(-3).join("_");
   const pair = parts.slice(-2).join("_");
   return compactCredentialAliases.has(parts.at(-1)) ||
-    ["password", "secret", "token", "cookie", "authorization", "apikey", "privatekey"].includes(parts.at(-1)) ||
-    ["api_key", "private_key", "secret_key"].includes(pair) || tail === "secret_access_key";
+    ["password", "passwd", "pwd", "secret", "token", "cookie", "authorization", "credential", "credentials"].includes(parts.at(-1)) ||
+    ["api_key", "access_key", "private_key", "secret_key"].includes(pair);
 }
 
 // Preserve structured response extensions without bypassing secret redaction.
 function redactStructured(value) {
-  if (typeof value === "string") return redactSecrets(value);
+  if (typeof value === "string") return redactSecrets(redactPrivateKeyMaterial(value));
   if (Array.isArray(value)) return value.map(redactStructured);
   if (value && typeof value === "object") return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
-      key,
+      redactSecrets(key),
       isCredentialKey(key)
         ? "[REDACTED]"
         : redactStructured(entry)
     ])
   );
   return value;
+}
+
+function collectCredentialValues(value, found, credential = false) {
+  if (value == null) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectCredentialValues(entry, found, credential);
+  } else if (typeof value === "object") {
+    for (const [key, entry] of Object.entries(value)) {
+      collectCredentialValues(entry, found, credential || isCredentialKey(key));
+    }
+  } else if (credential && String(value).trim()) {
+    found.cells.add(String(value).trim());
+    if (typeof value === "string") found.text.add(value.trim());
+  }
+}
+
+const PIPE_TABLE = /^( *[^\n]*\|[^\n]*)\n( *\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*| *\|[ \t]*:?-+:?[ \t]*\|[ \t]*)(?:\n[^\n]*\|[^\n]*)*/gm;
+const unescapeCell = (cell) => cell.replace(/\\([\\|_*`])/g, "$1").trim();
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function parsePipeRow(line) {
+  const text = line.trim();
+  const cells = [];
+  const begins = text.startsWith("|");
+  let start = begins ? 1 : 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === "\\") i += 1;
+    else if (text[i] === "|") {
+      cells.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  const ends = start === text.length;
+  if (!ends) cells.push(text.slice(start));
+  return { cells, begins, ends };
+}
+
+function tableRedactor(tabularData) {
+  const found = { cells: new Set(), text: new Set() };
+  collectCredentialValues(tabularData, found);
+  const privateValues = [...found.text].flatMap((value) => [
+    value,
+    value.replace(/[\\|_*`]/g, "\\$&"),
+    JSON.stringify(value).slice(1, -1)
+  ]);
+  const pattern = privateValues.length
+    ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...new Set(privateValues)].sort((a, b) => b.length - a.length).map(escapeRegex).join("|")})(?![\\p{L}\\p{N}])`, "gu")
+    : null;
+  return (text) => {
+    const tables = text.replace(PIPE_TABLE, (table, header, divider) => {
+      const rows = table.split("\n").slice(2);
+      const unsafe = parsePipeRow(header).cells.map((cell) =>
+        isCredentialKey(unescapeCell(cell).replace(/[*`]/g, "").replace(/\s*\([^()]*\)\s*$/, ""))
+      );
+      let changed = false;
+      const safe = rows.map((row) => {
+        const { cells, begins, ends } = parsePipeRow(row);
+        const redacted = cells.map((cell, i) => unsafe[i] || found.cells.has(unescapeCell(cell))
+          ? " [REDACTED] "
+          : cell);
+        if (redacted.every((cell, i) => cell === cells[i])) return row;
+        changed = true;
+        return `${begins ? "|" : ""}${redacted.join("|")}${ends ? "|" : ""}`;
+      });
+      return changed ? [header, divider, ...safe].join("\n") : table;
+    });
+    return pattern ? tables.replace(pattern, "[REDACTED:credential-table-value]") : tables;
+  };
 }
 
 function sanitizeNode(node) {
@@ -360,10 +428,11 @@ function extractDetailedQueryPaths(response) {
 // Recall keeps at most CHUNK_TEXT_CHARS of each chunk. A cut chunk says so and how much it left
 // out; `textLength` is the stored text's length, so a later, smaller cut can count from it.
 const CHUNK_TEXT_CHARS = 1200;
+export const fullChunkText = Symbol("fullChunkText");
 
-function normalizeChunk(chunk) {
-  const stored = redactSecrets(extractChunkText(chunk)).trim();
-  const sourceId = chunk?.source_id || chunk?.id || "";
+function normalizeChunk(chunk, redactTables) {
+  const stored = redactSecrets(redactPrivateKeyMaterial(redactTables(extractChunkText(chunk)))).trim();
+  const sourceId = redactSecrets(chunk?.source_id || chunk?.id || "");
   return {
     title: trimText(redactSecrets(extractChunkTitle(chunk)), 120),
     sourceTitle: trimText(redactSecrets(extractChunkTitle(chunk)), 120),
@@ -385,7 +454,8 @@ function normalizeChunk(chunk) {
     ),
     relations: extractChunkRelations(chunk).map((entry) =>
       trimText(redactSecrets(entry), 120)
-    )
+    ),
+    [fullChunkText]: stored
   };
 }
 
@@ -394,11 +464,12 @@ function normalizeChunk(chunk) {
 // (scripts/lib/hydra/), which unwraps and snake_cases every SDK response, and
 // the check/golden fixtures are authored snake_case. The polymorphic normalizer
 // is otherwise kept verbatim - it still tolerates the many v1 field spellings.
-export function normalizeRetrievalResponse(response) {
+export function normalizeRetrievalResponse(response, query) {
   const rawChunks = response?.chunks || response?.results || response?.context || [];
+  const redactTables = tableRedactor(response?.tabular_data);
   const chunks = Array.isArray(rawChunks)
     ? rawChunks
-        .map((chunk) => normalizeChunk(chunk))
+        .map((chunk) => normalizeChunk(chunk, redactTables))
         .filter((chunk) => chunk.text)
     : [];
 
@@ -412,6 +483,12 @@ export function normalizeRetrievalResponse(response) {
       : [],
     chunkIdToGroupIds: sanitizeChunkIdToGroupIds(response?.graph_context?.chunk_id_to_group_ids)
   };
+  const parts = normalizeServerPrompt(
+    response?.llm_prompt,
+    Array.isArray(rawChunks) ? rawChunks : [],
+    redactTables,
+    query
+  );
 
   return {
     chunks,
@@ -422,7 +499,8 @@ export function normalizeRetrievalResponse(response) {
     graphContext,
     additionalContext: sanitizeAdditionalContextMap(
       response?.additional_context || response?.additionalContext
-    )
+    ),
+    ...(parts.length ? { llmPrompt: parts.map(({ text }) => text).join(""), [serverPromptParts]: parts } : {})
   };
 }
 
@@ -471,7 +549,8 @@ export class HydraClient {
           graphContext: options.graphContext ?? true
         },
         { timeoutMs: options.timeoutMs ?? this.requestTimeoutMs }
-      )
+      ),
+      query
     );
   }
 
@@ -488,7 +567,8 @@ export class HydraClient {
           graphContext: options.graphContext ?? true
         },
         { timeoutMs: options.timeoutMs ?? this.requestTimeoutMs }
-      )
+      ),
+      query
     );
   }
 
@@ -602,5 +682,5 @@ export class HydraClient {
 export function combineRecallErrors(results) {
   return results
     .filter((entry) => entry.status === "rejected")
-    .map((entry) => coerceErrorMessage(entry.reason));
+    .map((entry) => redactSecrets(redactPrivateKeyMaterial(coerceErrorMessage(entry.reason))));
 }

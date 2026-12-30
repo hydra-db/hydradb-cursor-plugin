@@ -4,13 +4,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, test } from "node:test";
 
 import { ingestBodyViolations } from "./lib/accepted.mjs";
 import { HARNESS_HEADER } from "./lib/api.mjs";
 import { adapterKey, HOST, NOTE_TITLE, sessionTitle } from "./lib/host.mjs";
-import { createSandbox, hookContext, hookInput, parseStdoutJson, PLUGIN_ROOT, runAdapter, runHook } from "./lib/sandbox.mjs";
+import { createSandbox, hookContext, hookInput, parseStdoutJson, PLUGIN_ROOT, runAdapter, runHook, runHostHook } from "./lib/sandbox.mjs";
 import { coverageGaps, hookKeys, hookSpec } from "./lib/surface.mjs";
 import { FAMILIES, FIXTURES, RESULTS, startSimulator } from "./simulator.mjs";
 
@@ -90,6 +91,12 @@ function assertCommandBounded(run) {
 function assertNoKey(run) {
   assert.ok(!run.stdout.includes(KEY), "API key printed to stdout");
   assert.ok(!run.stderr.includes(KEY), "API key printed to stderr");
+}
+
+function overflowPath(context) {
+  const reference = /; use Read on (".*") \(in ranges if needed\)\]/.exec(context)?.[1];
+  assert.ok(reference, "the omission notice must name a readable file");
+  return JSON.parse(reference);
 }
 
 // ---- route family x simulated result ---------------------------------------------------
@@ -424,11 +431,12 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
       sim.setQueryChunks("memory", [{ ...recorded, chunk_content: stored, extra_context_ids: null }]);
       const json = parseStdoutJson((await sb.run(["query", "--json", "ledger certificate"])).stdout);
       assert.equal(json.memory.chunks[0].text, stored, "query --json changed the stored text");
+      assert.ok(json.additionalContext.includes(`Source: ${recorded.source_title}\n${stored}\n`));
       const text = (await sb.run(["query", "ledger certificate"])).stdout;
-      assert.ok(text.includes(`: ${stored}\n`), "query changed the stored text");
+      assert.ok(text.includes(`- ${recorded.source_title}: ${stored}\n`), "query changed the stored title or text");
       const hook = await runHook(sb, "user-prompt-submit", hookInput.userPromptSubmit(sb, "w1", "When does the ledger certificate rotate?"));
       assertHookContract("user-prompt-submit", hook);
-      assert.ok(hookContext(parseStdoutJson(hook.stdout)).includes(`\n${stored}\n`), "the injected context changed the stored text");
+      assert.ok(hookContext(parseStdoutJson(hook.stdout)).includes(`Source: ${recorded.source_title}\n${stored}\n`), "the injected context changed the stored title or text");
     })
   );
 
@@ -436,26 +444,148 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
     isolated("caps", { HYDRADB_MAX_CONTEXT_CHARS: "1200" }, async ({ sim, sb }) => {
       const stored = Array.from({ length: 40 }, (_, i) => `Step ${i + 1} of the ledger cutover was verified.`).join(" ");
       const [recorded] = FIXTURES.families.query.ok_memory.body.data.chunks;
-      const chunks = [1, 2, 3].map((n) => ({ ...recorded, id: `memory-${n}`, chunk_uuid: `memory-${n}_chunk`, chunk_content: stored, extra_context_ids: null }));
+      const short = "The verified owner is the ledger team.";
+      const chunks = [1, 2, 3].map((n) => ({ ...recorded, id: `memory-${n}`, source_title: `Ledger note ${n}`, chunk_uuid: `memory-${n}_chunk`, chunk_content: n === 2 ? short : stored, extra_context_ids: null }));
       sim.setQueryChunks("memory", chunks);
       const marker = (text) => /^([\s\S]*) \[truncated: (\d+) more characters; source (\S+)\]$/.exec(text);
 
-      const [first] = parseStdoutJson((await sb.run(["query", "--json", "ledger cutover"])).stdout).memory.chunks;
+      const payload = parseStdoutJson((await sb.run(["query", "--json", "ledger cutover"])).stdout);
+      const [first] = payload.memory.chunks;
       const cut = marker(first.text);
       assert.ok(cut, `query --json cut the chunk without saying so: ${first.text.slice(-80)}`);
       assert.ok(first.text.length <= 1200 && stored.startsWith(cut[1]));
       assert.equal(cut[1].length + Number(cut[2]), stored.length);
       assert.equal(first.textLength, stored.length);
       assert.equal(cut[3], "memory-1");
+      assert.ok(payload.additionalContext.includes(`Source: Ledger note 1\n${stored}\n`));
 
       const hook = await runHook(sb, "user-prompt-submit", hookInput.userPromptSubmit(sb, "c1", "How was the ledger cutover verified?"));
       assertHookContract("user-prompt-submit", hook);
       const context = hookContext(parseStdoutJson(hook.stdout));
       assert.ok(context.length <= 1200, `block is ${context.length} characters`);
-      const chunkCut = /\[truncated: (\d+) more characters; source memory-1\]/.exec(context);
-      assert.ok(chunkCut, "the 700 character chunk cap cut the note and the block does not say so");
-      // Chunk 2 is cut by the block cap and chunk 3 never starts.
-      assert.match(context, /\nChunk 2\n[\s\S]* \[truncated: \d+ more characters, 1 more result not shown; query HydraDB for the rest\]\n<\/hydradb-context>$/);
+      assert.ok(context.includes(`\nChunk 2\nSource: Ledger note 2\n${short}\n`));
+      assert.doesNotMatch(context, /\nChunk [13]\n|Step 1 of the ledger cutover/);
+      assert.match(context, /\[omitted: 2 of 3 results; use Read /);
+      const full = await fs.readFile(overflowPath(context), "utf8");
+      for (const n of [1, 3]) assert.ok(full.includes(`Source: Ledger note ${n}\n${stored}\n`));
+    })
+  );
+
+  for (const size of [900, 1700]) {
+    test(`full server recall with twelve ${size}-character results reaches the Cursor surfaces`, async (t) =>
+      isolated(`full-${size}`, { HYDRADB_MAX_MEMORY_RESULTS: "12" }, async ({ sim, sb }) => {
+        const decision = "Decision: promote only after the Canary Blue signal.";
+        const chunks = Array.from({ length: 12 }, (_, index) => {
+          const n = index + 1;
+          const tail = ` LEDGER_${n}_TAIL`;
+          return {
+            source_id: `ledger-${n}`,
+            source_title: `Ledger result ${n}`,
+            chunk_content: `LEDGER_${n}_START `.padEnd(size - tail.length, "x") + tail
+          };
+        });
+        const rendered = chunks.map((chunk, index) =>
+          `### ${index + 1}. ${chunk.source_title}\n- **Relevance:** 0.90 · **Id:** ${chunk.source_id}\n\n**Original content:**\n${chunk.chunk_content}`);
+        const prompt = `## Results\n\nThe chunks retrieved for this query.\n\n${rendered.join("\n\n")}\n\n## Related facts\n\nFacts from the knowledge graph.\n\n${decision}`;
+        sim.setQueryData("memory", { chunks, llm_prompt: prompt });
+
+        const query = "Which ledger rule should we use?";
+        const jsonRun = await sb.run(["query", "--json", query]);
+        assert.equal(jsonRun.code, 0, jsonRun.stderr);
+        const json = parseStdoutJson(jsonRun.stdout);
+        await t.test("unbounded CLI output preserves the full block separately from previews", async () => {
+          assert.equal(json.memory.chunks.length, 12);
+          assert.ok(json.memory.chunks.every(({ text }) => text.length <= 1200));
+          assert.equal(json.memory.chunks[0].text.includes("LEDGER_1_TAIL"), size === 900);
+          assert.ok(json.additionalContext?.includes(`\n${prompt}\n`), "structured output lost the exact server text");
+          const plain = await sb.run(["query", query]);
+          assert.equal(plain.stdout.trim(), json.additionalContext);
+        });
+
+        const checkModelOutput = async (context, limit) => {
+          assert.equal(typeof context, "string", "the host received no HydraDB context");
+          assert.match(context, /^<hydradb-context>\n[\s\S]*\n<\/hydradb-context>$/);
+          assert.ok(context.length <= limit);
+          assert.ok(context.includes(decision));
+          const shown = size === 900 ? 9 : 5;
+          for (const result of rendered.slice(0, shown)) assert.ok(context.includes(result), "a top result was cut");
+          for (const [index] of rendered.slice(shown).entries()) {
+            assert.ok(!context.includes(`LEDGER_${shown + index + 1}_START`), "a result was partially included");
+          }
+          assert.match(context, new RegExp(`\\[omitted: ${12 - shown} of 12 results;`));
+          const file = overflowPath(context);
+          assert.equal(path.dirname(file), path.join(sb.workspace, ".hydradb-plugin-data", "recall"));
+          assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+          assert.equal((await fs.stat(path.dirname(file))).mode & 0o777, 0o700);
+          assert.equal(await fs.readFile(file, "utf8"), json.additionalContext);
+        };
+
+        await t.test("the registered beforeSubmitPrompt hook emits flat context", async () => {
+          const hook = await runHostHook(sb, hookSpec("user-prompt-submit"), "cursor-recall", { prompt: query });
+          assertHookContract("user-prompt-submit", hook);
+          const wire = parseStdoutJson(hook.stdout);
+          assert.equal(wire.continue, true);
+          await checkModelOutput(wire.additional_context, 10000);
+          assert.equal(parseStdoutJson((await sb.run(["last-recall", "--json"])).stdout).additionalContext, wire.additional_context);
+        });
+
+        for (const file of ["skills/auto-recall/SKILL.md", "commands/query.md"]) {
+          await t.test(`${file} returns model context and an overflow file`, async () => {
+            const command = /^```bash\n([^\n]*)\n```/m.exec(await fs.readFile(path.join(PLUGIN_ROOT, file), "utf8"))?.[1];
+            assert.ok(command, `missing query command in ${file}`);
+            const run = await runProcess("bash", ["-c", command], { cwd: sb.workspace, env: sb.env({ ARGUMENTS: query }) });
+            assert.equal(run.code, 0, run.stderr);
+            await checkModelOutput(run.stdout.trimEnd(), 9999);
+          });
+        }
+        assert.ok(sim.requests.every(({ json }) => json.max_results === 12 || json.maxResults === 12));
+      })
+    );
+  }
+
+  test("Cursor recall does not follow a transcript path or a symlink for overflow output", async () =>
+    isolated("overflow-path", { HYDRADB_MAX_CONTEXT_CHARS: "700" }, async ({ sim, sb }) => {
+      const outside = path.join(sb.base, "outside");
+      await fs.mkdir(outside);
+      const transcript = path.join(outside, "forged.jsonl");
+      await fs.writeFile(transcript, "Not a trusted transcript.");
+      await fs.symlink(outside, path.join(sb.dataDir, "recall"), "dir");
+      sim.setQueryData("memory", { chunks: [], llm_prompt: "The ledger cutover facts. ".repeat(800) });
+      const input = {
+        hook_event_name: "beforeSubmitPrompt",
+        conversation_id: "../../outside",
+        workspace_roots: [sb.workspace],
+        transcript_path: transcript,
+        prompt: "What changed?"
+      };
+      const run = await runHook(sb, "user-prompt-submit", input);
+      const context = hookContext(parseStdoutJson(run.stdout));
+      assert.match(context, /\[omitted: 1 other part; run the same query outside Cursor for the full text\]/);
+      assert.ok(context.length <= 700);
+      assert.deepEqual(await fs.readdir(outside), ["forged.jsonl"]);
+      assert.equal(await fs.readFile(transcript, "utf8"), "Not a trusted transcript.");
+    })
+  );
+
+  test("Cursor reports an invalid context limit and emits no context for an empty search", async () =>
+    isolated("empty-recall", {}, async ({ sim, sb }) => {
+      const doctor = async (env) => parseStdoutJson((await sb.run(["doctor", "--json"], { env })).stdout);
+      assert.equal((await doctor({})).resolvedConfig.maxContextChars, null);
+      for (const invalid of ["nonsense", "Infinity", "1"]) {
+        const output = await doctor({ HYDRADB_MAX_CONTEXT_CHARS: invalid });
+        assert.ok(output.resolvedConfig.maxContextChars > 0);
+        assert.match(output.errors.join("\n"), /maxContextChars must be/);
+      }
+      sim.setQueryData("memory", { chunks: [], llm_prompt: "No results found for this query." });
+      const query = "Did we roll this out?";
+      const hook = await runHostHook(sb, hookSpec("user-prompt-submit"), "cursor-empty", { prompt: query });
+      assertHookContract("user-prompt-submit", hook);
+      assert.deepEqual(parseStdoutJson(hook.stdout), { continue: true });
+      const json = parseStdoutJson((await sb.run(["query", "--json", query])).stdout);
+      assert.equal(json.additionalContext, undefined);
+      assert.deepEqual(json.errors, []);
+      const text = await sb.run(["query", "--for-cursor", query]);
+      assert.equal(text.stdout, "No results found for this query.\n");
     })
   );
 
