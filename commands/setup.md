@@ -34,7 +34,6 @@ node "${CURSOR_PLUGIN_ROOT}/scripts/plugin.mjs" doctor --json
   "ingestionMode": "memory",
   "recallMode": "thinking",
   "graphContext": true,
-  "maxContextChars": 7000,
   "requestTimeoutMs": 15000,
   "writeTimeoutMs": 15000,
   "ignoreMarker": "hydra-ignore"

@@ -10,8 +10,8 @@
 //
 // afterFileEdit sends `file_path` at the top level; the engine reads `tool_input.file_path`.
 //
-// A turn reaches the engine in three events. beforeSubmitPrompt records the prompt; its output
-// has no field for context, so it skips recall. The reply arrives only on afterAgentResponse,
+// A turn reaches the engine in three events. beforeSubmitPrompt records the prompt and can
+// return additional_context. The reply arrives only on afterAgentResponse,
 // after an assistant message completes, so the latest one waits here until stop, which captures
 // the turn when it completed.
 //
@@ -99,15 +99,21 @@ function takeReply(sessionId) {
   }
 }
 
-function runEngine(subcommand, stdin, { cwd, env = {}, stdout = "inherit" }) {
+function runEngine(subcommand, stdin, { cwd, env = {}, onStdout }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [ENGINE, subcommand], { cwd, env: { ...process.env, ...env }, stdio: ["pipe", stdout, "inherit"] });
+    const child = spawn(process.execPath, [ENGINE, subcommand], { cwd, env: { ...process.env, ...env }, stdio: ["pipe", onStdout ? "pipe" : "inherit", "inherit"] });
+    let output = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk) => { output += chunk; });
     for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
     child.on("error", (error) => {
       process.stderr.write(`HydraDB plugin error: ${error.message}\n`);
       resolve(1);
     });
-    child.on("close", (code) => resolve(code ?? 1));
+    child.on("close", (code) => {
+      onStdout?.(output);
+      resolve(code ?? 1);
+    });
     child.stdin.on("error", () => {});
     child.stdin.end(stdin);
   });
@@ -120,9 +126,14 @@ async function handle(subcommand, input) {
   switch (input.hook_event_name) {
     case "beforeSubmitPrompt": {
       takeReply(sessionId);
-      const code = await runEngine(subcommand, JSON.stringify(engineInput), { cwd, env: { HYDRADB_AUTO_RECALL: "false" }, stdout: "ignore" });
-      process.stdout.write(`${JSON.stringify({ continue: true })}\n`);
-      return code;
+      return runEngine(subcommand, JSON.stringify(engineInput), {
+        cwd,
+        env: { HYDRADB_HOOK_FORMAT: "cursor" },
+        onStdout: (output) => {
+          const context = parse(output)?.additional_context;
+          process.stdout.write(`${JSON.stringify({ continue: true, ...(context ? { additional_context: context } : {}) })}\n`);
+        }
+      });
     }
     case "afterAgentResponse":
       await holdReply(sessionId, input.text, cwd);

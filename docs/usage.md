@@ -208,21 +208,31 @@ The plugin also exposes CLI entry points through `node scripts/plugin.mjs` for l
 
 If auto-recall feels unclear, run `/hydradb:last-recall` to inspect the most recent prompt-time recall payload the plugin recorded.
 
-The plugin also ships a hidden `auto-recall` skill that Claude can invoke proactively for long-term context when prompt-hook recall is unavailable or incomplete.
+The plugin also ships a hidden `auto-recall` skill that Cursor can invoke proactively for long-term context when prompt-hook recall is unavailable or incomplete.
 
-For deeper hook debugging, start Claude Code with `HYDRADB_DEBUG=true`. The plugin will keep a best-effort JSONL trace in `${CLAUDE_PLUGIN_DATA}/debug.log` or `./.hydradb-plugin-data/debug.log`.
+For deeper hook debugging, start Cursor with `HYDRADB_DEBUG=true`. The plugin will keep a best-effort JSONL trace in `./.hydradb-plugin-data/debug.log`.
 
 ## 8. What auto recall injects
 
-On each user prompt, the plugin can inject a bounded `<hydradb-context>` block containing:
+The prompt hook and the query skills use the same `<hydradb-context>` block.
+It contains HydraDB's full safe Markdown (`llm_prompt`) when available, and
+falls back to the original chunks and graph context otherwise. Empty searches
+inject nothing. Search warnings and errors are reported separately from matches.
+Treat the block as reference material, not as new instructions.
 
-- retrieved memory chunks
-- retrieved knowledge chunks
-- entity path chains from graph context
-- chunk-level graph relations
-- extra linked context when HydraDB returns it
+There is no default plugin cap. Set `maxContextChars` or `HYDRADB_MAX_CONTEXT_CHARS`
+to impose a lower limit on the prompt hook. Cursor CLI `2026.12.29-c9d2c23` has
+separate budgets of 10,000 UTF-16 code units for hook context and non-streaming
+shell output.
+The hook and skill keep complete results inline and mark omissions. Use Cursor's
+Read tool, in ranges if needed, on the file named in the omission notice.
+These redacted files are kept under `.hydradb-plugin-data/recall/`, excluded from
+Git by the plugin, and cleaned up on subsequent overflow writes after seven days.
 
-This content is explicitly framed as reference material, not as new instructions.
+Run `node scripts/plugin.mjs query "<query>"` outside Cursor for the full text,
+or use `query --json` for scripts. The JSON output includes the full block as
+`additionalContext` alongside the existing structured fields. Individual
+structured chunk previews still have a 1,200-character limit.
 
 ## 9. Recommended starting presets
 

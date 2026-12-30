@@ -5,8 +5,9 @@ powered by [HydraDB](https://hydradb.com).
 
 It syncs your markdown docs into HydraDB and saves conversations as durable
 memories, on the same underlying engine as the HydraDB Claude Code plugin
-(`scripts/plugin.mjs`). Cursor's prompt hook cannot add context, so the agent
-recalls notes through the `auto-recall` skill rather than on every prompt.
+(`scripts/plugin.mjs`). On Cursor versions that accept context from the prompt hook,
+the plugin recalls relevant notes on each user prompt. The `auto-recall` skill can
+also search for remembered context when needed.
 
 ## Prerequisites
 

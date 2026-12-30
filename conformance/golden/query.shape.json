@@ -1,4 +1,5 @@
 [
+  "additionalContext",
   "errors[]",
   "knowledge.additionalContext.x1.chunk_content",
   "knowledge.additionalContext.x1.source_title",

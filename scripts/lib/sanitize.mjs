@@ -311,6 +311,14 @@ function assigned(match, groups) {
   return { value, lead: match.slice(0, match.lastIndexOf(value)) };
 }
 
+const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+
+export function redactPrivateKeyMaterial(text) {
+  return text.replace(PRIVATE_KEY_BLOCK, "[REDACTED:private-key]")
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(\n*)$/, "[REDACTED:private-key]$1")
+    .replace(/^(?:[A-Za-z0-9+/=]+\r?\n)*-----END [A-Z ]*PRIVATE KEY-----/gm, "[REDACTED:private-key]");
+}
+
 const SECRET_PATTERNS = [
   { label: "anthropic", regex: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g },
   { label: "openai", regex: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g },
@@ -335,7 +343,7 @@ const SECRET_PATTERNS = [
   { label: "npm", regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   {
     label: "private-key",
-    regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g
+    regex: PRIVATE_KEY_BLOCK
   },
   {
     label: "jwt",
